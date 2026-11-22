@@ -337,6 +337,140 @@ Write-Output "installed=$e;conf=$c;service=$st"
     ))
 }
 
+// ---------------------------------------------------------------- новые сценарии
+
+pub const REPO: &str = "FlexEbat/zapret2-easy";
+
+/// Проверка доступности сайтов через curl.exe (есть в Windows 10/11).
+pub fn site_check(domains: &[String]) -> String {
+    let list = domains.iter().map(|d| ps_quote(d)).collect::<Vec<_>>().join(", ");
+    script(
+        &r#"$domains = @(__LIST__)
+foreach ($d in $domains) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $code = & curl.exe -s -o NUL --connect-timeout 5 -m 10 -w '%{http_code}' ("https://" + $d + "/") 2>$null
+  $exit = $LASTEXITCODE
+  $sw.Stop()
+  $ok = if ($exit -eq 0) { 1 } else { 0 }
+  Write-Host ("CHECK|{0}|{1}|{2}|{3}" -f $d, $ok, $sw.ElapsedMilliseconds, $code)
+}
+"#
+        .replace("__LIST__", &list),
+    )
+}
+
+/// Сбор диагностики в файл в «Документах». Журнал приложения читается из `log_file`.
+pub fn diagnostics(s: &Settings, log_file: &str) -> String {
+    script(
+        &r#"$out = Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('zapret2-easy-diagnostics-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
+$sb = New-Object System.Text.StringBuilder
+function Add([string]$t) { [void]$sb.AppendLine($t) }
+function Section([string]$t) { Add ''; Add ('== ' + $t) }
+Add 'zapret2-easy __VER__'
+Add (Get-Date -Format 's')
+Section 'Windows'
+$os = Get-CimInstance Win32_OperatingSystem
+Add ($os.Caption + ' ' + $os.Version + ' build ' + $os.BuildNumber + ' ' + $os.OSArchitecture)
+$adm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+Add ('Administrator: ' + $adm)
+Section 'Service winws2'
+Add ((sc.exe query winws2 2>&1) -join "`n")
+Add ((sc.exe qc winws2 2>&1) -join "`n")
+Section 'Driver WinDivert'
+Add ((sc.exe query windivert 2>&1) -join "`n")
+Section 'Processes'
+Add ((Get-Process winws2 -ErrorAction SilentlyContinue | Format-Table Id, ProcessName, StartTime -AutoSize | Out-String).Trim())
+Section 'Files'
+$exe = __EXE__
+if (Test-Path $exe) { Add ('winws2.exe sha256 ' + (Get-FileHash $exe).Hash) } else { Add 'winws2.exe not found' }
+Section 'guide.conf'
+if (Test-Path __CONF__) { Add (Get-Content __CONF__ -Raw) } else { Add 'not found' }
+Section 'guide-hosts.txt (count)'
+if (Test-Path __HOSTS__) { Add ((Get-Content __HOSTS__ | Where-Object { $_.Trim() } | Measure-Object).Count.ToString()) } else { Add 'not found' }
+Section 'Application log'
+if (Test-Path __LOG__) { Add (Get-Content __LOG__ -Raw -Encoding UTF8) }
+Set-Content -Path $out -Value $sb.ToString() -Encoding UTF8
+Write-Host ('DIAG|' + $out)
+"#
+        .replace("__VER__", env!("CARGO_PKG_VERSION"))
+        .replace("__EXE__", &ps_quote(&winws_exe(s)))
+        .replace("__CONF__", &ps_quote(&conf_path(s)))
+        .replace("__HOSTS__", &ps_quote(&hosts_path(s)))
+        .replace("__LOG__", &ps_quote(log_file)),
+    )
+}
+
+/// Запрос последнего релиза программы на GitHub.
+pub fn self_check() -> String {
+    script(
+        &r#"try {
+  $r = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'zapret2-easy' } -Uri 'https://api.github.com/repos/__REPO__/releases/latest'
+  $a = $r.assets | Where-Object { $_.name -eq 'zapret2-easy.exe' } | Select-Object -First 1
+  $url = if ($a) { $a.browser_download_url } else { '' }
+  Write-Host ('LATEST|' + $r.tag_name + '|' + $url)
+} catch {
+  Write-Host 'LATEST|none|'
+}
+"#
+        .replace("__REPO__", REPO),
+    )
+}
+
+/// Скачивает новую версию рядом с текущим exe и перезапускает программу после выхода.
+pub fn self_update(url: &str, exe: &str, pid: u32) -> String {
+    let new = format!("{exe}.new");
+    let helper = format!(
+        "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; Move-Item -Force -LiteralPath {new} -Destination {exe}; Start-Process -FilePath {exe}",
+        new = ps_quote(&new),
+        exe = ps_quote(exe),
+    );
+    script(
+        &r#"Write-Host 'Загрузка новой версии'
+Invoke-WebRequest -UseBasicParsing -Uri __URL__ -OutFile __NEW__
+if ((Get-Item __NEW__).Length -lt 100000) { throw 'Файл обновления повреждён' }
+Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', __HELPER__
+Write-Host 'RESTART'
+"#
+        .replace("__URL__", &ps_quote(url))
+        .replace("__NEW__", &ps_quote(&new))
+        .replace("__HELPER__", &ps_quote(&helper)),
+    )
+}
+
+/// Скачивает текстовый список доменов по ссылке.
+pub fn import_url(url: &str) -> String {
+    script(
+        &r#"$c = (Invoke-WebRequest -UseBasicParsing -Uri __URL__).Content
+foreach ($l in ($c -split "`n")) { Write-Host ('LIST|' + $l.Trim()) }
+"#
+        .replace("__URL__", &ps_quote(url)),
+    )
+}
+
+/// Аргументы ssh.exe для неинтерактивного запуска скрипта на роутере.
+pub fn ssh_args(s: &Settings) -> Vec<String> {
+    [
+        "-p",
+        s.ow_port.trim(),
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ConnectTimeout=10",
+        &format!("root@{}", s.ow_host.trim()),
+        "sh",
+        "-s",
+    ]
+    .iter()
+    .map(|x| x.to_string())
+    .collect()
+}
+
+pub fn ow_check() -> String {
+    "echo \"host: $(uname -n)\"\ncat /etc/openwrt_release 2>/dev/null\n[ -d /opt/zapret2 ] && echo 'zapret2: installed' || echo 'zapret2: not installed'\n".into()
+}
+
 // ---------------------------------------------------------------- OpenWrt
 
 fn ow_dir(s: &Settings) -> String {
@@ -461,6 +595,19 @@ mod tests {
         s.tls_strategy.clear();
         s.quic_strategy.clear();
         assert!(build_conf(&s).is_none());
+    }
+
+    #[test]
+    fn new_scripts() {
+        let s = st();
+        let c = site_check(&["a.com".to_string(), "b'c.com".to_string()]);
+        assert!(c.contains("'a.com', 'b''c.com'") && c.contains("CHECK|"));
+        assert!(diagnostics(&s, "x.log").contains("DIAG|"));
+        let u = self_update("https://x/y.exe", r"C:\app\z.exe", 42);
+        assert!(u.contains("Wait-Process -Id 42") && u.contains("RESTART"));
+        assert!(ssh_args(&s).contains(&"BatchMode=yes".to_string()));
+        assert!(self_check().contains("releases/latest"));
+        assert!(import_url("https://x/l.txt").contains("LIST|"));
     }
 
     #[test]

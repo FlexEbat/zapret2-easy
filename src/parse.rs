@@ -111,8 +111,41 @@ pub fn parse_line(line: &str) -> Option<Found> {
     })
 }
 
+/// Стратегия и список доменов, на которых она сработала.
+#[derive(Clone, Debug)]
+pub struct Ranked {
+    pub proto: Proto,
+    pub args: String,
+    pub domains: Vec<String>,
+}
+
+/// Группирует одинаковые стратегии, лучшие (больше доменов) идут первыми.
+pub fn rank(found: &[Found]) -> Vec<Ranked> {
+    let mut out: Vec<Ranked> = Vec::new();
+    for f in found {
+        if let Some(r) = out.iter_mut().find(|r| r.proto == f.proto && r.args == f.args) {
+            if !r.domains.contains(&f.domain) {
+                r.domains.push(f.domain.clone());
+            }
+        } else {
+            out.push(Ranked { proto: f.proto.clone(), args: f.args.clone(), domains: vec![f.domain.clone()] });
+        }
+    }
+    out.sort_by(|a, b| b.domains.len().cmp(&a.domains.len()).then(a.args.len().cmp(&b.args.len())));
+    out
+}
+
+/// Строка проверки сайта: `CHECK|домен|1|мс|код`.
+pub fn parse_check(line: &str) -> Option<(String, bool, u64)> {
+    let mut it = line.trim().strip_prefix("CHECK|")?.split('|');
+    let d = it.next()?.to_string();
+    let ok = it.next()? == "1";
+    let ms = it.next()?.parse().ok()?;
+    Some((d, ok, ms))
+}
+
 /// Собирает все уникальные стратегии из текста.
-#[cfg(test)]
+#[allow(dead_code)]
 pub fn parse_all(text: &str) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     for line in text.lines() {
@@ -153,6 +186,22 @@ mod tests {
         assert!(parse_line("curl_test_https_tls12 ipv4 rutracker.org : winws2 not working").is_none());
         assert!(parse_line("curl_test_https_tls12 ipv4 rutracker.org : working without bypass").is_none());
         assert!(parse_line("* SUMMARY").is_none());
+    }
+
+    #[test]
+    fn ranking() {
+        let mk = |d: &str, a: &str| Found { proto: Proto::Tls, ipv: "4".into(), domain: d.into(), args: a.into() };
+        let r = rank(&[mk("a.com", "--x"), mk("a.com", "--y"), mk("b.com", "--y"), mk("b.com", "--y")]);
+        assert_eq!(r[0].args, "--y");
+        assert_eq!(r[0].domains.len(), 2);
+        assert_eq!(r.len(), 2);
+    }
+
+    #[test]
+    fn check_line() {
+        assert_eq!(parse_check("CHECK|youtube.com|1|230|200"), Some(("youtube.com".into(), true, 230)));
+        assert_eq!(parse_check("CHECK|x.org|0|8001|000").map(|c| c.1), Some(false));
+        assert!(parse_check("hello").is_none());
     }
 
     #[test]

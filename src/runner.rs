@@ -17,20 +17,33 @@ pub enum Task {
     Update,
     Uninstall,
     Probe,
+    SiteCheck,
+    SelfCheck,
+    SelfUpdate,
+    Diagnostics,
+    ImportUrl,
+    Ssh,
 }
 
 impl Task {
-    pub fn title(&self) -> &'static str {
-        match self {
-            Task::Download => "Загрузка комплекта",
-            Task::Blockcheck => "blockcheck2",
-            Task::Trial => "Пробный запуск",
-            Task::ServiceInstall => "Установка службы",
-            Task::ServiceCtl => "Управление службой",
-            Task::Update => "Обновление",
-            Task::Uninstall => "Удаление",
-            Task::Probe => "Проверка состояния",
-        }
+    pub fn title(&self, en: bool) -> &'static str {
+        let (ru, e) = match self {
+            Task::Download => ("Загрузка комплекта", "Downloading the bundle"),
+            Task::Blockcheck => ("blockcheck2", "blockcheck2"),
+            Task::Trial => ("Пробный запуск", "Trial run"),
+            Task::ServiceInstall => ("Установка службы", "Installing the service"),
+            Task::ServiceCtl => ("Управление службой", "Service control"),
+            Task::Update => ("Обновление", "Update"),
+            Task::Uninstall => ("Удаление", "Uninstall"),
+            Task::Probe => ("Проверка состояния", "Status check"),
+            Task::SiteCheck => ("Проверка сайтов", "Site check"),
+            Task::SelfCheck => ("Поиск обновлений программы", "Checking for app updates"),
+            Task::SelfUpdate => ("Обновление программы", "Updating the app"),
+            Task::Diagnostics => ("Сбор диагностики", "Collecting diagnostics"),
+            Task::ImportUrl => ("Загрузка списка доменов", "Downloading the domain list"),
+            Task::Ssh => ("Команда по SSH", "SSH command"),
+        };
+        if en { e } else { ru }
     }
 }
 
@@ -65,6 +78,13 @@ impl Runner {
         let mut cmd = Command::new(if cfg!(windows) { "powershell.exe" } else { "pwsh" });
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&path);
         self.spawn(task, cmd, None, ctx);
+    }
+
+    /// Выполняет скрипт на роутере через ssh.exe (вход по ключу, без запроса пароля).
+    pub fn run_ssh(&mut self, task: Task, args: &[String], script: String, ctx: &eframe::egui::Context) {
+        let mut cmd = Command::new("ssh");
+        cmd.args(args);
+        self.spawn(task, cmd, Some(script), ctx);
     }
 
     /// Запускает произвольную программу с аргументами.

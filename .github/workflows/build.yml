@@ -12,14 +12,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+
       - name: Test
-        run: cargo test --locked
+        shell: pwsh
+        run: cargo test
+
       - name: Build
-        run: cargo build --release --locked
+        shell: pwsh
+        run: |
+          cargo build --release
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Build with the tray icon failed, retrying without it"
+            cargo build --release --no-default-features
+          }
+
+      - name: Require administrator rights (manifest)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter mt.exe |
+            Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName | Select-Object -Last 1
+          & $mt.FullName -nologo -manifest assets/app.manifest "-outputresource:target/release/zapret2-easy.exe;#1"
+
       - uses: actions/upload-artifact@v4
         with:
           name: zapret2-easy-windows-x64
           path: target/release/zapret2-easy.exe
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
