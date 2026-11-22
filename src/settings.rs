@@ -31,13 +31,13 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             install_dir: r"C:\zapret2".into(),
-            domains: "rutracker.org".into(),
+            domains: "youtube.com".into(),
             test_tls12: true,
             test_http3: false,
             scan_level: 1,
             tls_strategy: String::new(),
             quic_strategy: String::new(),
-            hosts: "rutracker.org".into(),
+            hosts: "youtube.com\nyoutu.be\nytimg.com\nggpht.com\ngooglevideo.com\nyoutubekids.com\nyoutube-nocookie.com\ndiscord.com\ndiscord.gg\ndiscord.media\ndiscord.gift\ndiscord.new\ndiscord.dev\ndiscord.design\ndiscord.store\ndiscord.tools\ndiscordapp.com\ndiscordapp.net\ndiscordmerch.com\ndiscordpartygames.com\ndiscordsays.com".into(),
             use_hostlist: true,
             remove_windivert: false,
             remove_files: false,

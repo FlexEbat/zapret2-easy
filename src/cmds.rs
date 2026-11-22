@@ -43,6 +43,7 @@ fn script(body: &str) -> String {
 pub fn download(s: &Settings) -> String {
     script(&format!(
         r#"$dir = {dir}
+if (-not [Environment]::Is64BitOperatingSystem) {{ throw "Нужна 64-разрядная Windows 10/11" }}
 $zip = Join-Path $env:TEMP 'zapret-win-bundle.zip'
 $tmp = Join-Path $env:TEMP 'zapret-win-bundle'
 Write-Host "Загрузка {url}"
@@ -81,23 +82,40 @@ pub fn blockcheck(s: &Settings) -> String {
     let domains = if domains.is_empty() { "rutracker.org".to_string() } else { domains.join(" ") };
     script(&format!(
         r#"$root = {dir}
-$sh = Join-Path $root 'blockcheck\zapret2\blog.sh'
-if (-not (Test-Path $sh)) {{ throw "Не найден blockcheck2. Сначала скачайте комплект." }}
-$env:BATCH = '1'
-$env:DOMAINS = {domains}
-$env:IPVS = '4'
-$env:ENABLE_HTTP = '0'
-$env:ENABLE_HTTPS_TLS12 = '{tls}'
-$env:ENABLE_HTTPS_TLS13 = '0'
-$env:ENABLE_HTTP3 = '{quic}'
-$env:SCANLEVEL = '{level}'
-$env:REPEATS = '1'
-Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
 $bash = Join-Path $root 'cygwin\bin\bash.exe'
-$cyg = Join-Path $root 'cygwin\bin\cygpath.exe'
-$p = & $cyg -a -u $sh
-Write-Host "blockcheck2: $env:DOMAINS (уровень $env:SCANLEVEL)"
-& $bash $p 2>&1 | ForEach-Object {{ $_ }}
+$workDir = Join-Path $root 'blockcheck\zapret2'
+if (-not (Test-Path $bash)) {{ throw "Не найден cygwin\bin\bash.exe. Сначала скачайте комплект." }}
+if (-not (Test-Path (Join-Path $workDir 'blockcheck2.sh'))) {{ throw "Не найден blockcheck2.sh. Сначала скачайте комплект." }}
+Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
+$oldPath = $env:PATH
+$oldDomains = $env:DOMAINS
+$oldLoc = Get-Location
+$ErrorActionPreference = 'Continue'
+try {{
+  $env:DOMAINS = {domains}
+  $env:PATH = (@(
+    (Join-Path $root 'cygwin\usr\local\bin'),
+    (Join-Path $root 'cygwin\bin'),
+    "$env:SystemRoot\System32",
+    "$env:SystemRoot",
+    "$env:SystemRoot\System32\Wbem"
+  ) -join ';')
+  $env:BATCH = '1'
+  $env:IPVS = '4'
+  $env:ENABLE_HTTP = '0'
+  $env:ENABLE_HTTPS_TLS12 = '{tls}'
+  $env:ENABLE_HTTPS_TLS13 = '{tls}'
+  $env:ENABLE_HTTP3 = '{quic}'
+  $env:SCANLEVEL = '{level}'
+  $env:REPEATS = '1'
+  Set-Location $workDir
+  Write-Host "blockcheck2: $env:DOMAINS (уровень $env:SCANLEVEL)"
+  & $bash -c './blockcheck2.sh' 2>&1 | ForEach-Object {{ "$_" }}
+}} finally {{
+  $env:PATH = $oldPath
+  $env:DOMAINS = $oldDomains
+  Set-Location $oldLoc
+}}
 "#,
         dir = ps_quote(&dir(s)),
         domains = ps_quote(&domains),
@@ -282,16 +300,18 @@ pub fn uninstall(s: &Settings) -> String {
         r#"if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{
   Stop-Service -Name '{svc}' -Force -ErrorAction SilentlyContinue
   sc.exe delete '{svc}' | Out-Null
-  Write-Host "Служба {svc} удалена"
+  if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{ Write-Host "Ошибка: не удалось удалить службу. Перезагрузите Windows и повторите" }}
+  else {{ Write-Host "Служба {svc} удалена" }}
 }} else {{ Write-Host "Службы {svc} нет" }}
 Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
 "#,
         svc = SERVICE
     );
     if s.remove_windivert {
-        b.push_str(
-            "sc.exe stop windivert | Out-Null\nsc.exe delete windivert | Out-Null\nWrite-Host 'Драйвер WinDivert удалён'\n",
-        );
+        b.push_str(&format!(
+            "$wd = Join-Path {} 'windivert_delete.cmd'\nif (Test-Path $wd) {{ & cmd.exe /c $wd | Out-Host }} else {{ sc.exe stop windivert | Out-Null; sc.exe delete windivert | Out-Null }}\nWrite-Host 'Драйвер WinDivert удалён'\n",
+            ps_quote(&winws_dir(s))
+        ));
     }
     if s.remove_files {
         b.push_str(&format!(
@@ -432,7 +452,7 @@ mod tests {
         assert!(conf.contains("--new"));
         assert!(conf.contains("--payload=quic_initial"), "QUIC payload added when missing");
         assert_eq!(conf.matches("--payload=tls_client_hello").count(), 1, "payload not duplicated");
-        assert_eq!(hosts.trim(), "rutracker.org");
+        assert!(hosts.starts_with("youtube.com\r\n"));
     }
 
     #[test]

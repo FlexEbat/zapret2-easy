@@ -489,7 +489,9 @@ impl App {
             ui.checkbox(&mut self.s.use_hostlist, "Применять только к доменам из списка");
             if self.s.use_hostlist {
                 field_label(ui, "Список доменов, по одному на строку");
-                ui.add(TextEdit::multiline(&mut self.s.hosts).font(TextStyle::Monospace).desired_rows(5).desired_width(f32::INFINITY));
+                ui.add(TextEdit::multiline(&mut self.s.hosts).font(TextStyle::Monospace).desired_rows(8).desired_width(f32::INFINITY));
+                let n = self.s.hosts.lines().filter(|l| !l.trim().is_empty()).count();
+                caption(ui, &format!("Доменов: {n}. Рекомендуется до 100, поддомены учитываются автоматически"));
             }
         });
         ui.add_space(16.0);
