@@ -1,0 +1,19 @@
+[package]
+name = "zapret2-easy"
+version = "0.1.0"
+edition = "2021"
+description = "Графический установщик Zapret 2 для Windows 10/11 и OpenWrt"
+license = "MIT"
+repository = "https://github.com/FlexEbat/zapret2-easy"
+
+[dependencies]
+eframe = { version = "0.27", default-features = false, features = ["glow", "default_fonts", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
