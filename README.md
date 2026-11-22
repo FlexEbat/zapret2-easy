@@ -1,7 +1,6 @@
 # zapret2-easy
 
 Графический установщик [Zapret 2](https://github.com/bol-van/zapret2) для Windows 10/11 x64 и роутеров OpenWrt.
-Повторяет шаги руководства [denpiligrim.ru/guides/zapret2](https://denpiligrim.ru/guides/zapret2) в виде приложения на Rust (egui).
 
 Используются только официальные источники: [bol-van/zapret-win-bundle](https://github.com/bol-van/zapret-win-bundle) и [bol-van/zapret2](https://github.com/bol-van/zapret2). Сервер и подписка не нужны.
 
@@ -33,10 +32,6 @@ cargo run --release
 - Windows на ARM64 и Windows 7 требуют отдельной подготовки по документации bol-van и в приложении не поддерживаются.
 - WinDivert может вызывать реакцию антивируса, это штатное поведение драйвера.
 - Windows-сценарии проверены не на всех конфигурациях, сообщайте о проблемах в Issues.
-
-## Оформление
-
-Интерфейс сделан по принципам навыка [unslop](https://github.com/heydamir/unslop) (CC BY 4.0, Damir Sokolovsky): нейтральная палитра, один акцент, сетка 4 px.
 
 ## Лицензия
 
