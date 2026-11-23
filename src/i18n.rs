@@ -25,14 +25,20 @@ pub fn localize(en: bool, mut text: String) -> String {
 /// Длинные фразы идут раньше коротких: замена выполняется по порядку.
 pub const TABLE: &[(&str, &str)] = &[
     ("Нужна 64-разрядная", "A 64-bit"),
-    ("Загрузка свежего комплекта", "Downloading the latest bundle"),
+    ("Не удалось определить версию zapret2", "Could not determine the zapret2 version"),
+    ("Не удалось сверить контрольные суммы", "Could not verify the checksums"),
+    ("Контрольные суммы не совпали:", "Checksums do not match:"),
+    ("Проверка контрольных сумм", "Verifying checksums"),
+    ("Проверено файлов:", "Files verified:"),
+    ("Найдена новая версия:", "New version found:"),
+    ("  не совпало  ", "  mismatch  "),
+    (" установлен в", " installed in"),
     ("Загрузка новой версии", "Downloading the new version"),
     ("Загрузка", "Downloading"),
     ("Архив получен:", "Archive received:"),
     ("МБ", "MB"),
     ("Проверка файлов в", "Checking files in"),
     ("Не хватает файлов:", "Missing files:"),
-    ("Готово. Комплект установлен в", "Done. Bundle installed in"),
     ("Папка установки удалена", "Install folder removed"),
     ("Сначала скачайте комплект.", "Download the bundle first."),
     ("Не найден", "Not found:"),
@@ -82,7 +88,8 @@ mod tests {
         s.uninstall_all();
         let scripts = [
             cmds::download(&s),
-            cmds::blockcheck(&s),
+            cmds::probe(&s),
+            cmds::diagnostics(&s, "x.log"),
             cmds::service_install(&s),
             cmds::service_start(),
             cmds::service_stop(),

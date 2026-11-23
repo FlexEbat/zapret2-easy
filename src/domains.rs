@@ -2,6 +2,9 @@
 
 pub const LIMIT: usize = 100;
 
+/// Широкий набор для проверки: разные категории сервисов, а не один-два сайта.
+pub const DEFAULT_SWEEP: &str = "youtube.com\ninstagram.com\nfacebook.com\nx.com\ndiscord.com\ntelegram.org\ngithub.com\nwikipedia.org\nreddit.com\ntwitch.tv\nlinkedin.com\nsoundcloud.com\nspotify.com\nnetflix.com\nbbc.com\ndw.com\ntheguardian.com\nmedium.com\nopenai.com\nclaude.ai\ngoogle.com\ncloudflare.com\ndocker.com\nnpmjs.com\nstackoverflow.com\narchive.org\nrutracker.org\nsignal.org\nwhatsapp.com\nviber.com\ntiktok.com\npinterest.com\nvimeo.com\ndropbox.com\nmega.nz\nproton.me\ntorproject.org\nspeedtest.net\nquora.com\ntumblr.com\nflickr.com\npatreon.com\nchange.org\nreuters.com\nnytimes.com\naljazeera.com\nnotion.so\nfigma.com";
+
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Report {
     pub kept: usize,
@@ -86,6 +89,16 @@ pub fn clean(text: &str, limit: usize) -> (String, Report) {
     (out.join("\n"), rep)
 }
 
+/// Равномерная выборка из списка: до `n` доменов, охватывающих весь список.
+pub fn sample(text: &str, n: usize) -> Vec<String> {
+    let (clean_text, _) = clean(text, 1000);
+    let all: Vec<&str> = clean_text.lines().collect();
+    if all.len() <= n || n == 0 {
+        return all.iter().map(|x| x.to_string()).collect();
+    }
+    (0..n).map(|i| all[i * all.len() / n].to_string()).collect()
+}
+
 /// Объединяет два списка и чистит результат.
 pub fn merge(a: &str, b: &str, limit: usize) -> (String, Report) {
     clean(&format!("{a}\n{b}"), limit)
@@ -111,6 +124,17 @@ mod tests {
         let (out, r) = clean("a.com\nA.com, b.com\n# x\nbad\nc.com", 2);
         assert_eq!(out, "a.com\nb.com");
         assert_eq!(r, Report { kept: 2, dupes: 1, invalid: 1, trimmed: 1 });
+    }
+
+    #[test]
+    fn sample_spreads() {
+        let list = (0..50).map(|i| format!("d{i}.com")).collect::<Vec<_>>().join("\n");
+        let s = sample(&list, 5);
+        assert_eq!(s, vec!["d0.com", "d10.com", "d20.com", "d30.com", "d40.com"]);
+        assert_eq!(sample("a.com\nb.com", 5).len(), 2);
+        let (_, r) = clean(DEFAULT_SWEEP, 1000);
+        assert_eq!(r.invalid + r.dupes, 0);
+        assert!(r.kept >= 40);
     }
 
     #[test]

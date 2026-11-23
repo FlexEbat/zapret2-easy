@@ -3,11 +3,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
-pub struct Profile {
-    pub name: String,
-    pub tls: String,
-    pub quic: String,
+/// Дополнительная стратегия только для части доменов (результат плана покрытия).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    pub args: String,
+    pub hosts: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -16,8 +16,8 @@ pub struct Settings {
     pub en: bool,
     pub light: bool,
     pub tray: bool,
-    pub profiles: Vec<Profile>,
-    pub profile_name: String,
+    pub tls_extra: Vec<Extra>,
+    pub ipv6: bool,
     pub list_src: String,
     pub cfg_path: String,
     pub install_dir: String,
@@ -47,19 +47,19 @@ impl Default for Settings {
             en: false,
             light: false,
             tray: false,
-            profiles: Vec::new(),
-            profile_name: String::new(),
+            tls_extra: Vec::new(),
+            ipv6: true,
             list_src: String::new(),
             cfg_path: default_cfg_path(),
             install_dir: r"C:\zapret2".into(),
-            domains: "youtube.com".into(),
+            domains: crate::domains::DEFAULT_SWEEP.into(),
             test_tls12: true,
             test_http3: false,
             scan_level: 1,
             tls_strategy: String::new(),
             quic_strategy: String::new(),
-            hosts: "youtube.com\nyoutu.be\nytimg.com\nggpht.com\ngooglevideo.com\nyoutubekids.com\nyoutube-nocookie.com\ndiscord.com\ndiscord.gg\ndiscord.media\ndiscord.gift\ndiscord.new\ndiscord.dev\ndiscord.design\ndiscord.store\ndiscord.tools\ndiscordapp.com\ndiscordapp.net\ndiscordmerch.com\ndiscordpartygames.com\ndiscordsays.com".into(),
-            use_hostlist: true,
+            hosts: String::new(),
+            use_hostlist: false,
             remove_windivert: false,
             remove_files: false,
             ow_host: "192.168.1.1".into(),
@@ -144,13 +144,13 @@ mod tests {
     fn export_import_roundtrip() {
         let mut s = Settings::default();
         s.tls_strategy = "--x".into();
-        s.profiles.push(Profile { name: "home".into(), tls: "--a".into(), quic: String::new() });
+        s.tls_extra.push(Extra { args: "--a".into(), hosts: "x.com".into() });
         let path = std::env::temp_dir().join("z2e-test-config.json");
         let path = path.to_string_lossy().into_owned();
         s.export(&path).unwrap();
         let back = Settings::import(&path).unwrap();
         assert_eq!(back.tls_strategy, "--x");
-        assert_eq!(back.profiles.len(), 1);
+        assert_eq!(back.tls_extra.len(), 1);
         assert!(Settings::import("/nonexistent/zzz.json").is_err());
     }
 }

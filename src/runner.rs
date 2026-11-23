@@ -4,13 +4,15 @@ use crate::parse::clean_line;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Task {
     Download,
-    Blockcheck,
+    Sweep,
+    ConfCheck,
     Trial,
     ServiceInstall,
     ServiceCtl,
@@ -29,7 +31,8 @@ impl Task {
     pub fn title(&self, en: bool) -> &'static str {
         let (ru, e) = match self {
             Task::Download => ("Загрузка комплекта", "Downloading the bundle"),
-            Task::Blockcheck => ("blockcheck2", "blockcheck2"),
+            Task::Sweep => ("Подбор стратегий", "Strategy sweep"),
+            Task::ConfCheck => ("Проверка конфигурации", "Config check"),
             Task::Trial => ("Пробный запуск", "Trial run"),
             Task::ServiceInstall => ("Установка службы", "Installing the service"),
             Task::ServiceCtl => ("Управление службой", "Service control"),
@@ -56,13 +59,14 @@ pub struct Runner {
     tx: Sender<Msg>,
     pub rx: Receiver<Msg>,
     child: Arc<Mutex<Option<u32>>>,
+    stop_flag: Arc<AtomicBool>,
     pub busy: Option<Task>,
 }
 
 impl Runner {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, child: Arc::new(Mutex::new(None)), busy: None }
+        Self { tx, rx, child: Arc::new(Mutex::new(None)), stop_flag: Arc::new(AtomicBool::new(false)), busy: None }
     }
 
     /// Запускает PowerShell-скрипт. Скрипт пишется во временный файл в UTF-8 с BOM.
@@ -78,6 +82,20 @@ impl Runner {
         let mut cmd = Command::new(if cfg!(windows) { "powershell.exe" } else { "pwsh" });
         cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&path);
         self.spawn(task, cmd, None, ctx);
+    }
+
+    /// Запускает подбор стратегий в фоновом потоке.
+    pub fn run_sweep(&mut self, params: crate::sweep::Params, ctx: &eframe::egui::Context) {
+        self.stop_flag.store(false, Ordering::Relaxed);
+        self.busy = Some(Task::Sweep);
+        let tx = self.tx.clone();
+        let flag = self.stop_flag.clone();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            let ok = crate::sweep::run(params, tx.clone(), flag, ctx.clone());
+            let _ = tx.send(Msg::Done(Task::Sweep, ok));
+            ctx.request_repaint();
+        });
     }
 
     /// Выполняет скрипт на роутере через ssh.exe (вход по ключу, без запроса пароля).
@@ -157,6 +175,7 @@ impl Runner {
 
     /// Останавливает текущий процесс вместе с дочерними.
     pub fn stop(&self) {
+        self.stop_flag.store(true, Ordering::Relaxed);
         if let Some(pid) = *self.child.lock().unwrap() {
             kill_tree(pid);
         }

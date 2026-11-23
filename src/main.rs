@@ -9,6 +9,7 @@ mod icon;
 mod parse;
 mod runner;
 mod settings;
+mod sweep;
 mod theme;
 mod tray;
 

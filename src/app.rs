@@ -1,6 +1,7 @@
-use crate::parse::{self, Found, Proto};
+use crate::parse;
 use crate::runner::{self, Msg, Runner, Task};
-use crate::settings::{Profile, Settings, SCAN_LEVELS};
+use crate::settings::{Extra, Settings};
+use crate::sweep::{self, Plan, SweepRes};
 use crate::theme::{self, pal};
 use crate::tray::{Tray, TrayCmd};
 use crate::{cmds, domains, explain, i18n, t};
@@ -40,7 +41,7 @@ fn page_name(p: Page, en: bool) -> &'static str {
     let (ru, e) = match p {
         Page::Overview => ("Обзор", "Overview"),
         Page::Download => ("Загрузка", "Download"),
-        Page::Strategy => ("Подбор стратегии", "Find a strategy"),
+        Page::Strategy => ("Подбор стратегий", "Strategy sweep"),
         Page::Launch => ("Конфигурация", "Configuration"),
         Page::Check => ("Проверка сайтов", "Site check"),
         Page::Autostart => ("Автозапуск", "Autostart"),
@@ -66,6 +67,7 @@ struct Status {
     installed: bool,
     conf: bool,
     service: String,
+    version: String,
 }
 
 type CheckRow = (String, bool, u64);
@@ -75,7 +77,14 @@ pub struct App {
     page: Page,
     runner: Runner,
     log: Vec<(Kind, String)>,
-    found: Vec<Found>,
+    sweep_domains: Vec<String>,
+    sweep_base: Vec<bool>,
+    sweep_qbase: Vec<bool>,
+    sweep_res: Vec<SweepRes>,
+    sweep_quic: Vec<SweepRes>,
+    sweep_prog: (usize, usize),
+    plan: Option<Plan>,
+    debug_trial: bool,
     status: Status,
     admin: bool,
     trial: bool,
@@ -107,7 +116,14 @@ impl App {
             page: Page::Overview,
             runner: Runner::new(),
             log: Vec::new(),
-            found: Vec::new(),
+            sweep_domains: Vec::new(),
+            sweep_base: Vec::new(),
+            sweep_qbase: Vec::new(),
+            sweep_res: Vec::new(),
+            sweep_quic: Vec::new(),
+            sweep_prog: (0, 0),
+            plan: None,
+            debug_trial: false,
             status: Status::default(),
             admin: runner::is_admin(),
             trial: false,
@@ -163,9 +179,7 @@ impl App {
     }
 
     fn check_domains(&self) -> Vec<String> {
-        let (list, _) = domains::clean(&self.s.hosts, domains::LIMIT);
-        let src = if list.is_empty() { domains::clean(&self.s.domains, domains::LIMIT).0 } else { list };
-        src.lines().take(12).map(str::to_string).collect()
+        domains::sample(&self.s.domains, 16)
     }
 
     fn drain(&mut self, ctx: &egui::Context) {
@@ -180,6 +194,7 @@ impl App {
                                 Some(("installed", v)) => st.installed = v == "True",
                                 Some(("conf", v)) => st.conf = v == "True",
                                 Some(("service", v)) => st.service = v.to_string(),
+                                Some(("version", v)) => st.version = v.to_string(),
                                 _ => {}
                             }
                         }
@@ -234,14 +249,8 @@ impl App {
                         self.push(Kind::Info, line);
                     }
                 }
-                Msg::Line(task, line) => {
-                    if task == Task::Blockcheck {
-                        if let Some(f) = parse::parse_line(&line) {
-                            if !self.found.contains(&f) {
-                                self.found.push(f);
-                            }
-                        }
-                    }
+                Msg::Line(Task::Sweep, line) => self.on_sweep_line(&line),
+                Msg::Line(_, line) => {
                     let low = line.to_lowercase();
                     let kind = if line.starts_with("!!!!!") || low.starts_with("  ok") || low.starts_with("готово") || low.starts_with("done") {
                         Kind::Ok
@@ -257,6 +266,14 @@ impl App {
                     match task {
                         Task::Probe => continue,
                         Task::Trial => self.trial = false,
+                        Task::Sweep => {
+                            let plan = sweep::build_plan(&self.sweep_domains, &self.sweep_base, &self.sweep_res);
+                            if let Some(g) = &plan.general {
+                                let msg = format!("{} {} {} {}", t!(self.s, "Основная стратегия открывает", "The main strategy unblocks"), g.covers.len(), t!(self.s, "из", "of"), plan.blocked.len());
+                                self.push(Kind::Ok, msg);
+                            }
+                            self.plan = Some(plan);
+                        }
                         Task::ImportUrl => {
                             let incoming = std::mem::take(&mut self.list_buf).join("\n");
                             self.merge_list(&incoming);
@@ -302,23 +319,107 @@ impl App {
         self.push(Kind::Info, msg);
     }
 
+    fn on_sweep_line(&mut self, line: &str) {
+        let mut it = line.splitn(4, '|');
+        match it.next().unwrap_or("") {
+            "BASE" => self.sweep_base = sweep::parse_bits(it.next().unwrap_or("")),
+            "QBASE" => self.sweep_qbase = sweep::parse_bits(it.next().unwrap_or("")),
+            "PROG" => {
+                let d = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                let t = it.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+                self.sweep_prog = (d, t);
+            }
+            "RES" => {
+                let kind = it.next().unwrap_or("");
+                let bits = sweep::parse_bits(it.next().unwrap_or(""));
+                let args = it.next().unwrap_or("").to_string();
+                if bits.len() == self.sweep_domains.len() {
+                    let r = SweepRes { args: args.clone(), ok: bits };
+                    let n = (0..self.sweep_domains.len()).filter(|&i| !self.sweep_base.get(i).copied().unwrap_or(true) && r.ok[i]).count();
+                    if kind == "quic" {
+                        self.sweep_quic.push(r);
+                    } else {
+                        self.sweep_res.push(r);
+                    }
+                    let short: String = args.chars().take(110).collect();
+                    self.push(Kind::Ok, format!("+{n}  {short}"));
+                }
+            }
+            "INFO" => {
+                let code = it.next().unwrap_or("");
+                let (kind, text) = match code {
+                    "BASELINE" => (Kind::Info, t!(self.s, "Проверяю сайты без обхода", "Testing the sites without bypass").to_string()),
+                    "STOPSVC" => (Kind::Info, t!(self.s, "Служба winws2 остановлена на время подбора", "The winws2 service is stopped during the sweep").to_string()),
+                    "STARTSVC" => (Kind::Info, t!(self.s, "Служба winws2 запущена снова", "The winws2 service is started again").to_string()),
+                    "NOBLOCK" => (Kind::Ok, t!(self.s, "Все сайты открываются без обхода, подбирать нечего", "All sites open without bypass, nothing to unblock").to_string()),
+                    "NOHTTP3" => (Kind::Info, t!(self.s, "curl не поддерживает HTTP/3, проверка QUIC пропущена", "curl has no HTTP/3 support, the QUIC test is skipped").to_string()),
+                    "PERFECT" => (Kind::Ok, t!(self.s, "Найдена стратегия, открывающая все закрытые сайты. Подбор остановлен", "Found a strategy that unblocks every blocked site. Sweep stopped").to_string()),
+                    "WINWSFAIL" => (Kind::Err, t!(self.s, "winws2 не запускается: нужны права администратора и целые файлы комплекта", "winws2 does not start: administrator rights and intact bundle files are required").to_string()),
+                    other => (Kind::Info, other.to_string()),
+                };
+                self.push(kind, text);
+            }
+            _ => {}
+        }
+    }
+
+    fn start_sweep(&mut self, ctx: &egui::Context) {
+        if self.runner.is_busy() {
+            return;
+        }
+        let (list, _) = domains::clean(&self.s.domains, domains::LIMIT);
+        let list: Vec<String> = list.lines().map(str::to_string).collect();
+        if list.is_empty() {
+            self.push(Kind::Err, t!(self.s, "Список доменов для проверки пуст", "The list of domains to test is empty"));
+            return;
+        }
+        let level = self.s.scan_level.min(3);
+        let tls = sweep::tls_candidates(level);
+        let quic = if self.s.test_http3 { sweep::quic_candidates(level) } else { Vec::new() };
+        self.sweep_domains = list.clone();
+        self.sweep_base.clear();
+        self.sweep_qbase.clear();
+        self.sweep_res.clear();
+        self.sweep_quic.clear();
+        self.sweep_prog = (0, tls.len() + quic.len());
+        self.plan = None;
+        self.s.save();
+        let title = Task::Sweep.title(self.s.en);
+        self.push(Kind::Cmd, format!("> {title}: {} {}, {} {}", list.len(), t!(self.s, "доменов", "domains"), tls.len(), t!(self.s, "стратегий", "strategies")));
+        self.runner.run_sweep(sweep::Params { s: self.s.clone(), domains: list, tls, quic, stop_early: level < 3 }, ctx);
+    }
+
+    fn apply_plan(&mut self) {
+        let Some(plan) = self.plan.clone() else { return };
+        if let Some(g) = &plan.general {
+            self.s.tls_strategy = g.args.clone();
+        }
+        self.s.tls_extra = plan.specifics.iter().map(|sp| Extra { args: sp.args.clone(), hosts: sp.domains.join("\n") }).collect();
+        self.s.use_hostlist = false;
+        if let Some(q) = sweep::best_quic(&self.sweep_qbase, &self.sweep_quic) {
+            self.s.quic_strategy = q;
+        }
+        self.s.save();
+        self.push(Kind::Ok, t!(self.s, "План применён: основная стратегия для всего трафика и дополнительные для отдельных доменов", "Plan applied: a main strategy for all traffic plus extra ones for specific domains"));
+    }
+
     fn save_conf(&mut self) {
         match cmds::build_conf(&self.s) {
-            None => self.push(Kind::Err, t!(self.s, "Нет стратегий: выберите результат blockcheck2 или вставьте свою", "No strategy: pick a blockcheck2 result or paste your own")),
-            Some((conf, hosts)) => {
-                let _ = std::fs::create_dir_all(cmds::winws_dir(&self.s));
-                let r1 = std::fs::write(cmds::conf_path(&self.s), conf);
-                let r2 = std::fs::write(cmds::hosts_path(&self.s), hosts);
-                match (r1, r2) {
-                    (Ok(_), Ok(_)) => {
+            None => self.push(Kind::Err, t!(self.s, "Нет стратегий: запустите подбор или вставьте свою", "No strategy: run the sweep or paste your own")),
+            Some(c) => {
+                let mut res = std::fs::create_dir_all(std::path::Path::new(&cmds::conf_path(&self.s)).parent().unwrap_or(std::path::Path::new("."))).and_then(|_| std::fs::write(cmds::conf_path(&self.s), &c.conf));
+                for (path, text) in &c.files {
+                    if res.is_ok() {
+                        res = std::fs::write(path, text);
+                    }
+                }
+                match res {
+                    Ok(_) => {
                         self.push(Kind::Ok, format!("{} {}", t!(self.s, "Сохранено:", "Saved:"), cmds::conf_path(&self.s)));
                         self.s.save();
                         self.status.conf = true;
                     }
-                    (a, b) => {
-                        let e = a.err().or(b.err()).map(|e| e.to_string()).unwrap_or_default();
-                        self.push(Kind::Err, format!("{} {e}", t!(self.s, "Не удалось сохранить:", "Could not save:")));
-                    }
+                    Err(e) => self.push(Kind::Err, format!("{} {e}", t!(self.s, "Не удалось сохранить:", "Could not save:"))),
                 }
             }
         }
@@ -540,8 +641,8 @@ impl App {
         card(ui, |ui| {
             h2(ui, t!(self.s, "Порядок работы", "Workflow"));
             let steps = [
-                (t!(self.s, "Скачайте официальный комплект zapret-win-bundle", "Download the official zapret-win-bundle")),
-                (t!(self.s, "Найдите стратегию для своего провайдера через blockcheck2", "Find a strategy for your ISP with blockcheck2")),
+                (t!(self.s, "Скачайте официальный релиз zapret2 с проверкой контрольных сумм", "Download the official zapret2 release with checksum verification")),
+                (t!(self.s, "Запустите подбор: приложение проверит широкий набор сайтов и соберёт план из минимума стратегий", "Run the sweep: the app tests a broad set of sites and builds a plan from the fewest strategies")),
                 (t!(self.s, "Сохраните конфигурацию и проверьте сайты", "Save the configuration and check your sites")),
                 (t!(self.s, "При желании включите автозапуск службой winws2", "Optionally enable autostart through the winws2 service")),
             ];
@@ -557,12 +658,12 @@ impl App {
     }
 
     fn page_download(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        header(ui, t!(self.s, "Загрузка комплекта", "Download the bundle"), t!(self.s, "Архив zapret-win-bundle из репозитория bol-van, загрузка встроенными средствами Windows", "zapret-win-bundle from the bol-van repository, downloaded with built-in Windows tools"));
+        header(ui, t!(self.s, "Загрузка комплекта", "Download the bundle"), t!(self.s, "Официальный релиз из репозитория bol-van/zapret2, контрольные суммы сверяются с sha256sum.txt релиза", "The official release from bol-van/zapret2, checksums are verified against the release sha256sum.txt"));
         card(ui, |ui| {
             field_label(ui, t!(self.s, "Папка установки", "Install folder"));
             ui.add(TextEdit::singleline(&mut self.s.install_dir).desired_width(f32::INFINITY));
             ui.add_space(8.0);
-            caption(ui, t!(self.s, "Источник: github.com/bol-van/zapret-win-bundle, ветка master. Нужен Windows 10/11 x64 и права администратора", "Source: github.com/bol-van/zapret-win-bundle, master branch. Needs 64-bit Windows 10/11 and administrator rights"));
+            caption(ui, t!(self.s, "Источник: github.com/bol-van/zapret2, последний релиз. Нужен 64-разрядный Windows 10/11 и права администратора", "Source: github.com/bol-van/zapret2, latest release. Needs 64-bit Windows 10/11 and administrator rights"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if btn(ui, t!(self.s, "Скачать и проверить", "Download and verify"), true, self.win_free()) {
@@ -570,7 +671,8 @@ impl App {
                     self.start(Task::Download, sc, ctx);
                 }
                 if self.status.installed {
-                    caption(ui, t!(self.s, "Комплект уже установлен, повторная загрузка перезапишет файлы", "Already installed; downloading again overwrites the files"));
+                    let v = if self.status.version.is_empty() { String::new() } else { format!(" ({})", self.status.version) };
+                    caption(ui, &format!("{}{v}", t!(self.s, "Комплект уже установлен, повторная загрузка перезапишет файлы", "Already installed; downloading again overwrites the files")));
                 }
             });
         });
@@ -579,140 +681,220 @@ impl App {
     fn page_strategy(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
         let en = self.s.en;
-        header(ui, t!(self.s, "Подбор стратегии", "Find a strategy"), t!(self.s, "Официальный blockcheck2 проверяет недоступный домен и показывает рабочие параметры", "The official blockcheck2 tests a blocked domain and shows working parameters"));
+        header(
+            ui,
+            t!(self.s, "Подбор стратегий", "Strategy sweep"),
+            t!(self.s, "Проверка широкого набора сайтов и план из минимума стратегий, который открывает как можно больше", "Tests a broad set of sites and builds a plan from the fewest strategies that unblock as many as possible"),
+        );
         card(ui, |ui| {
-            field_label(ui, t!(self.s, "Домены для проверки (через пробел)", "Domains to test (space separated)"));
-            ui.add(TextEdit::singleline(&mut self.s.domains).desired_width(f32::INFINITY));
-            ui.add_space(8.0);
+            h2(ui, t!(self.s, "Сайты для проверки", "Sites to test"));
+            ScrollArea::vertical().id_source("sweep_list").max_height(140.0).show(ui, |ui| {
+                ui.add(TextEdit::multiline(&mut self.s.domains).font(TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));
+            });
+            let n = domains::clean(&self.s.domains, 1000).1.kept;
+            caption(ui, &format!("{} {n}. {}", t!(self.s, "Доменов:", "Domains:"), t!(self.s, "Чем шире и разнообразнее набор, тем надёжнее вывод. До 100", "The broader and more varied the set, the more reliable the result. Up to 100")));
             ui.horizontal(|ui| {
-                ui.checkbox(&mut self.s.test_tls12, "HTTPS (TCP 443)");
-                ui.checkbox(&mut self.s.test_http3, "HTTP/3 (UDP 443, QUIC)");
-                ui.add_space(16.0);
+                if small_btn(ui, t!(self.s, "Широкий набор по умолчанию", "Broad default set"), true) {
+                    self.s.domains = domains::DEFAULT_SWEEP.to_string();
+                }
+                if small_btn(ui, t!(self.s, "Очистить и убрать дубли", "Clean and deduplicate"), true) {
+                    let (out, r) = domains::clean(&self.s.domains, domains::LIMIT);
+                    self.s.domains = out;
+                    self.report(&r);
+                }
+            });
+        });
+        ui.add_space(16.0);
+        card(ui, |ui| {
+            h2(ui, t!(self.s, "Подбор", "Sweep"));
+            ui.horizontal(|ui| {
                 field_label(ui, t!(self.s, "Глубина", "Depth"));
                 let names_ru = ["Очень быстро", "Быстро", "Стандартно", "Полностью"];
                 let names_en = ["Very quick", "Quick", "Standard", "Full"];
                 let cur = self.s.scan_level.min(3);
                 egui::ComboBox::from_id_source("scan").selected_text(if en { names_en[cur] } else { names_ru[cur] }).show_ui(ui, |ui| {
-                    for i in 0..SCAN_LEVELS.len() {
+                    for i in 0..4 {
                         ui.selectable_value(&mut self.s.scan_level, i, if en { names_en[i] } else { names_ru[i] });
                     }
                 });
+                let count = sweep::tls_candidates(cur).len();
+                caption(ui, &format!("{count} {} · ≈ {} {}", t!(self.s, "стратегий", "strategies"), sweep::estimate_secs(count) / 60 + 1, t!(self.s, "мин", "min")));
             });
-            ui.add_space(8.0);
-            caption(ui, t!(self.s, "Остановите другие средства обхода DPI перед запуском. Проверка может занять несколько минут", "Stop other DPI bypass tools first. The test can take several minutes"));
+            ui.add_space(4.0);
+            ui.checkbox(&mut self.s.test_http3, t!(self.s, "Проверять и HTTP/3 (QUIC), если curl это поддерживает", "Also test HTTP/3 (QUIC) if curl supports it"));
+            ui.checkbox(&mut self.s.ipv6, t!(self.s, "Добавлять IPv6-аналоги параметров TTL (в zapret2 они не применяются сами)", "Add IPv6 counterparts of TTL parameters (zapret2 does not apply them automatically)"));
+            ui.add_space(4.0);
+            caption(ui, t!(self.s, "На время подбора служба winws2 останавливается, а затем запускается снова. Сеть может кратко подвисать", "The winws2 service is stopped during the sweep and restarted afterwards. The network may stall briefly"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if btn(ui, t!(self.s, "Запустить blockcheck2", "Run blockcheck2"), true, self.win_free()) {
-                    self.found.clear();
-                    let sc = cmds::blockcheck(&self.s);
-                    self.start(Task::Blockcheck, sc, ctx);
+                let ready = self.win_free() && self.status.installed;
+                if btn(ui, t!(self.s, "Запустить подбор", "Run the sweep"), true, ready) {
+                    self.start_sweep(ctx);
                 }
-                if btn(ui, t!(self.s, "Остановить", "Stop"), false, self.runner.busy == Some(Task::Blockcheck)) {
+                if btn(ui, t!(self.s, "Остановить", "Stop"), false, self.runner.busy == Some(Task::Sweep)) {
                     self.runner.stop();
                 }
+                if !self.status.installed {
+                    caption(ui, t!(self.s, "Сначала скачайте релиз zapret2", "Download the zapret2 release first"));
+                }
             });
-        });
-        ui.add_space(16.0);
-        card(ui, |ui| {
-            h2(ui, t!(self.s, "Найденные стратегии", "Strategies found"));
-            let ranked = parse::rank(&self.found);
-            if ranked.is_empty() {
-                muted(ui, t!(self.s, "Пока пусто. Результаты появятся здесь по мере проверки", "Nothing yet. Results appear here as the test runs"));
+            if self.runner.busy == Some(Task::Sweep) && self.sweep_prog.1 > 0 {
+                ui.add_space(8.0);
+                let frac = self.sweep_prog.0 as f32 / self.sweep_prog.1 as f32;
+                ui.add(egui::ProgressBar::new(frac).text(format!("{} / {}", self.sweep_prog.0, self.sweep_prog.1)));
             }
-            let total = domains::clean(&self.s.domains, 1000).1.kept.max(1);
-            for (i, r) in ranked.iter().enumerate() {
-                ui.push_id(i, |ui| {
+        });
+
+        if let Some(plan) = self.plan.clone() {
+            ui.add_space(16.0);
+            card(ui, |ui| {
+                h2(ui, t!(self.s, "План", "Plan"));
+                let total = self.sweep_domains.len();
+                muted(ui, &format!(
+                    "{} {} {} {total}. {} {}",
+                    t!(self.s, "Без обхода не открывается", "Blocked without bypass:"),
+                    plan.blocked.len(),
+                    t!(self.s, "из", "of"),
+                    t!(self.s, "Открывается сразу:", "Open already:"),
+                    plan.open
+                ));
+                ui.add_space(8.0);
+                match &plan.general {
+                    None if plan.blocked.is_empty() => muted(ui, t!(self.s, "Все проверенные сайты открываются без обхода", "All tested sites open without bypass")),
+                    None => muted(ui, t!(self.s, "Ни одна из проверенных стратегий не открыла закрытые сайты. Попробуйте глубину «Полностью»", "None of the tested strategies unblocked the blocked sites. Try the Full depth")),
+                    Some(g) => {
+                        ui.label(RichText::new(t!(self.s, "Основная стратегия, для всего трафика", "Main strategy, for all traffic")).color(p.accent));
+                        caption(ui, &format!("{} {} {} {}", t!(self.s, "Открывает", "Unblocks"), g.covers.len(), t!(self.s, "из", "of"), plan.blocked.len()));
+                        if !g.breaks.is_empty() {
+                            ui.label(RichText::new(format!("{} {}", t!(self.s, "Может ломать:", "May break:"), g.breaks.join(", "))).size(12.0).color(p.warn));
+                        }
+                        ui.add(egui::Label::new(RichText::new(&g.args).monospace().color(p.text2)).wrap(true));
+                        ui.collapsing(t!(self.s, "Что делает эта стратегия", "What this strategy does"), |ui| {
+                            for line in explain::describe(&g.args, en) {
+                                caption(ui, &format!("• {line}"));
+                            }
+                        });
+                        for (i, sp) in plan.specifics.iter().enumerate() {
+                            ui.separator();
+                            ui.label(RichText::new(format!("{} {}", t!(self.s, "Дополнительная стратегия", "Extra strategy"), i + 1)).color(p.accent));
+                            caption(ui, &format!("{}: {}", t!(self.s, "только для", "only for"), sp.domains.join(", ")));
+                            ui.add(egui::Label::new(RichText::new(&sp.args).monospace().color(p.text2)).wrap(true));
+                        }
+                    }
+                }
+                if !plan.uncovered.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(format!("{} {}", t!(self.s, "Не открылись ни одним вариантом:", "Not unblocked by any option:"), plan.uncovered.join(", "))).size(12.0).color(p.err));
+                }
+                if plan.general.is_some() {
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(r.proto.label()).color(p.accent));
-                        caption(ui, &format!("{} {} {} {}", r.domains.len(), t!(self.s, "из", "of"), total, t!(self.s, "доменов", "domains")));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match r.proto {
-                            Proto::Tls => {
-                                if btn(ui, t!(self.s, "Для HTTPS", "Use for HTTPS"), false, true) {
-                                    self.s.tls_strategy = r.args.clone();
-                                }
+                        if btn(ui, t!(self.s, "Применить план", "Apply the plan"), true, true) {
+                            self.apply_plan();
+                            self.page = Page::Launch;
+                        }
+                        caption(ui, t!(self.s, "Основная стратегия применится ко всему HTTPS-трафику, дополнительные только к своим доменам", "The main strategy applies to all HTTPS traffic, extra ones only to their own domains"));
+                    });
+                }
+            });
+        }
+
+        if !self.sweep_res.is_empty() {
+            ui.add_space(16.0);
+            card(ui, |ui| {
+                h2(ui, t!(self.s, "Лучшие варианты", "Best options"));
+                let base = self.sweep_base.clone();
+                let blocked = base.iter().filter(|b| !**b).count();
+                let mut rows: Vec<(usize, usize, usize)> = self
+                    .sweep_res
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        let covers = (0..r.ok.len()).filter(|&k| !base.get(k).copied().unwrap_or(true) && r.ok[k]).count();
+                        let breaks = (0..r.ok.len()).filter(|&k| base.get(k).copied().unwrap_or(false) && !r.ok[k]).count();
+                        (i, covers, breaks)
+                    })
+                    .collect();
+                rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.2.cmp(&b.2)));
+                for (n, (i, covers, breaks)) in rows.into_iter().take(8).enumerate() {
+                    let args = self.sweep_res[i].args.clone();
+                    ui.push_id(n, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{covers} / {blocked}")).color(p.accent));
+                            if breaks > 0 {
+                                caption(ui, &format!("{} {breaks}", t!(self.s, "ломает:", "breaks:")));
                             }
-                            Proto::Quic => {
-                                if btn(ui, t!(self.s, "Для QUIC", "Use for QUIC"), false, true) {
-                                    self.s.quic_strategy = r.args.clone();
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if small_btn(ui, t!(self.s, "Сделать основной", "Use as main"), true) {
+                                    self.s.tls_strategy = args.clone();
                                 }
+                            });
+                        });
+                        ui.add(egui::Label::new(RichText::new(&args).monospace().color(p.text2)).wrap(true));
+                        ui.collapsing(t!(self.s, "Что делает", "What it does"), |ui| {
+                            for line in explain::describe(&args, en) {
+                                caption(ui, &format!("• {line}"));
                             }
-                            Proto::Http => caption(ui, t!(self.s, "HTTP не используется", "HTTP is not used")),
                         });
                     });
-                    ui.add(egui::Label::new(RichText::new(&r.args).monospace().color(p.text2)).wrap(true));
-                    ui.collapsing(t!(self.s, "Что делает эта стратегия", "What this strategy does"), |ui| {
-                        for line in explain::describe(&r.args, en) {
-                            caption(ui, &format!("• {line}"));
-                        }
-                    });
-                    if i + 1 < ranked.len() {
-                        ui.separator();
-                    }
-                });
+                }
+            });
+        }
+
+        ui.add_space(16.0);
+        card(ui, |ui| {
+            h2(ui, t!(self.s, "QUIC (HTTP/3)", "QUIC (HTTP/3)"));
+            if let Some(q) = sweep::best_quic(&self.sweep_qbase, &self.sweep_quic) {
+                ui.add(egui::Label::new(RichText::new(&q).monospace().color(p.text2)).wrap(true));
+                if small_btn(ui, t!(self.s, "Использовать для QUIC", "Use for QUIC"), true) {
+                    self.s.quic_strategy = q;
+                }
+            } else {
+                muted(ui, t!(self.s, "Проверка QUIC не выполнялась или curl не поддерживает HTTP/3. Можно взять стандартное правило из config.default zapret2 (не проверено на вашей сети)", "The QUIC test did not run or curl lacks HTTP/3. You can take the standard rule from zapret2 config.default (untested on your network)"));
+                if small_btn(ui, t!(self.s, "Стандартное правило QUIC", "Standard QUIC rule"), true) {
+                    self.s.quic_strategy = "--payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=6".into();
+                }
             }
         });
+
         ui.add_space(16.0);
         card(ui, |ui| {
             h2(ui, t!(self.s, "Выбранные параметры", "Selected parameters"));
-            field_label(ui, t!(self.s, "HTTPS, аргументы winws2", "HTTPS, winws2 arguments"));
+            field_label(ui, t!(self.s, "HTTPS, основная стратегия (аргументы winws2)", "HTTPS, main strategy (winws2 arguments)"));
             ui.add(TextEdit::multiline(&mut self.s.tls_strategy).font(TextStyle::Monospace).desired_rows(3).desired_width(f32::INFINITY));
-            field_label(ui, t!(self.s, "QUIC, аргументы winws2 (необязательно)", "QUIC, winws2 arguments (optional)"));
+            field_label(ui, t!(self.s, "QUIC (необязательно)", "QUIC (optional)"));
             ui.add(TextEdit::multiline(&mut self.s.quic_strategy).font(TextStyle::Monospace).desired_rows(2).desired_width(f32::INFINITY));
-            ui.add_space(4.0);
-            caption(ui, t!(self.s, "Можно вставить результат blockcheck2 вручную, без слова winws2", "You can paste a blockcheck2 result by hand, without the word winws2"));
-        });
-        ui.add_space(16.0);
-        card(ui, |ui| {
-            h2(ui, t!(self.s, "Профили стратегий", "Strategy profiles"));
-            ui.horizontal(|ui| {
-                ui.add(TextEdit::singleline(&mut self.s.profile_name).hint_text(t!(self.s, "Название, например «Дом»", "Name, e.g. Home")).desired_width(240.0));
-                let can = !self.s.profile_name.trim().is_empty() && !self.s.tls_strategy.trim().is_empty();
-                if btn(ui, t!(self.s, "Сохранить текущие", "Save current"), false, can) {
-                    let name = self.s.profile_name.trim().to_string();
-                    let prof = Profile { name: name.clone(), tls: self.s.tls_strategy.clone(), quic: self.s.quic_strategy.clone() };
-                    match self.s.profiles.iter_mut().find(|x| x.name == name) {
-                        Some(x) => *x = prof,
-                        None => self.s.profiles.push(prof),
-                    }
-                    self.s.save();
-                }
-            });
-            let mut apply = None;
             let mut remove = None;
-            for (i, pr) in self.s.profiles.iter().enumerate() {
+            for (i, e) in self.s.tls_extra.iter().enumerate() {
+                ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(&pr.name).color(p.text));
+                    ui.label(RichText::new(format!("{} {}", t!(self.s, "Дополнительная", "Extra"), i + 1)).color(p.accent));
+                    caption(ui, &e.hosts.replace('\n', ", "));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if small_btn(ui, t!(self.s, "Удалить", "Delete"), true) {
+                        if small_btn(ui, t!(self.s, "Убрать", "Remove"), true) {
                             remove = Some(i);
-                        }
-                        if small_btn(ui, t!(self.s, "Применить", "Apply"), true) {
-                            apply = Some(i);
                         }
                     });
                 });
-            }
-            if let Some(i) = apply {
-                self.s.tls_strategy = self.s.profiles[i].tls.clone();
-                self.s.quic_strategy = self.s.profiles[i].quic.clone();
+                ui.add(egui::Label::new(RichText::new(&e.args).monospace().color(p.text2)).wrap(true));
             }
             if let Some(i) = remove {
-                self.s.profiles.remove(i);
-                self.s.save();
+                self.s.tls_extra.remove(i);
             }
-            if self.s.profiles.is_empty() {
-                caption(ui, t!(self.s, "Профили позволяют быстро переключаться между стратегиями, например дома и на работе", "Profiles let you switch quickly between strategies, e.g. home and office"));
-            }
+            ui.add_space(4.0);
+            caption(ui, t!(self.s, "Можно вставить свою стратегию вручную, без слова winws2", "You can paste your own strategy, without the word winws2"));
         });
     }
 
     fn page_launch(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         header(ui, t!(self.s, "Конфигурация и пробный запуск", "Configuration and trial run"), t!(self.s, "Файлы guide.conf и guide-hosts.txt можно править вручную", "guide.conf and guide-hosts.txt can be edited by hand"));
         card(ui, |ui| {
-            ui.checkbox(&mut self.s.use_hostlist, t!(self.s, "Применять только к доменам из списка", "Apply only to the listed domains"));
+            ui.checkbox(&mut self.s.use_hostlist, t!(self.s, "Применять только к доменам из списка (по умолчанию стратегия работает для всего трафика)", "Apply only to the listed domains (by default the strategy covers all traffic)"));
             if self.s.use_hostlist {
                 field_label(ui, t!(self.s, "Список доменов, по одному на строку", "Domain list, one per line"));
-                ui.add(TextEdit::multiline(&mut self.s.hosts).font(TextStyle::Monospace).desired_rows(8).desired_width(f32::INFINITY));
+                ScrollArea::vertical().id_source("hosts_list").max_height(140.0).show(ui, |ui| {
+                    ui.add(TextEdit::multiline(&mut self.s.hosts).font(TextStyle::Monospace).desired_rows(6).desired_width(f32::INFINITY));
+                });
                 let n = self.s.hosts.lines().filter(|l| !l.trim().is_empty()).count();
                 caption(ui, &format!("{} {n}. {} {}", t!(self.s, "Доменов:", "Domains:"), t!(self.s, "Рекомендуется до", "Recommended up to"), domains::LIMIT));
                 ui.horizontal(|ui| {
@@ -743,7 +925,7 @@ impl App {
         ui.add_space(16.0);
         card(ui, |ui| {
             h2(ui, t!(self.s, "Предпросмотр guide.conf", "guide.conf preview"));
-            let mut preview = cmds::build_conf(&self.s).map(|c| c.0.replace("\r\n", "\n")).unwrap_or_else(|| t!(self.s, "Выберите стратегию на предыдущем шаге", "Pick a strategy on the previous step").into());
+            let mut preview = cmds::build_conf(&self.s).map(|c| c.conf.replace("\r\n", "\n")).unwrap_or_else(|| t!(self.s, "Выберите стратегию на предыдущем шаге", "Pick a strategy on the previous step").into());
             ui.add(TextEdit::multiline(&mut preview).font(TextStyle::Monospace).desired_rows(8).desired_width(f32::INFINITY).interactive(false));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -751,10 +933,24 @@ impl App {
                 if btn(ui, t!(self.s, "Сохранить конфигурацию", "Save configuration"), true, has) {
                     self.save_conf();
                 }
+                if btn(ui, t!(self.s, "Проверить конфигурацию", "Validate the configuration"), false, self.win_free() && self.status.conf) {
+                    let exe = cmds::winws_exe(&self.s);
+                    let cwd = cmds::winws_dir(&self.s);
+                    let args = vec!["--dry-run".to_string(), format!("@{}", cmds::conf_path(&self.s))];
+                    self.push(Kind::Cmd, "> winws2.exe --dry-run @guide.conf");
+                    self.runner.run_program(Task::ConfCheck, &exe, &args, Some(&cwd), ctx);
+                }
                 if btn(ui, t!(self.s, "Пробный запуск", "Trial run"), false, self.win_free() && self.status.conf) {
                     let exe = cmds::winws_exe(&self.s);
                     let cwd = cmds::winws_dir(&self.s);
-                    let arg = format!("@{}", cmds::conf_path(&self.s));
+                    let mut conf_file = cmds::conf_path(&self.s);
+                    if self.debug_trial {
+                        let debug = conf_file.replace("guide.conf", "guide-debug.conf");
+                        let body = std::fs::read_to_string(&conf_file).unwrap_or_default();
+                        let _ = std::fs::write(&debug, format!("--debug=1\r\n{body}"));
+                        conf_file = debug;
+                    }
+                    let arg = format!("@{conf_file}");
                     self.push(Kind::Cmd, "> winws2.exe @guide.conf");
                     self.trial = true;
                     self.runner.run_program(Task::Trial, &exe, &[arg], Some(&cwd), ctx);
@@ -763,14 +959,15 @@ impl App {
                     self.runner.stop();
                 }
             });
+            ui.checkbox(&mut self.debug_trial, t!(self.s, "Подробный журнал пробного запуска (--debug)", "Verbose trial log (--debug)"));
             ui.add_space(4.0);
-            caption(ui, t!(self.s, "В пробном режиме откройте проверяемые сайты в браузере, затем нажмите «Остановить»", "In the trial run open your sites in a browser, then press Stop"));
+            caption(ui, t!(self.s, "В пробном режиме откройте проверяемые сайты в браузере, затем нажмите «Остановить». Ошибки конфигурации видны в журнале при включённом --debug", "In the trial run open your sites in a browser, then press Stop. Configuration errors show up in the log when --debug is on"));
         });
     }
 
     fn page_check(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let p = pal();
-        header(ui, t!(self.s, "Проверка сайтов", "Site check"), t!(self.s, "Проверяет, открываются ли домены из вашего списка, и сравнивает с прошлой проверкой", "Tests whether the domains from your list open and compares with the previous check"));
+        header(ui, t!(self.s, "Проверка сайтов", "Site check"), t!(self.s, "Проверяет выборку из вашего набора сайтов и сравнивает с прошлой проверкой", "Tests a sample of your site set and compares with the previous check"));
         let list = self.check_domains();
         card(ui, |ui| {
             caption(ui, &format!("{} {}", t!(self.s, "Будет проверено доменов:", "Domains to test:"), list.len()));
@@ -814,10 +1011,10 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if btn(ui, t!(self.s, "Повторить подбор стратегии", "Search for a strategy again"), true, true) {
-                        self.s.domains = failed.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
+                        self.s.domains = failed.join("\n");
                         self.page = Page::Strategy;
                     }
-                    caption(ui, t!(self.s, "В проверку попадут недоступные домены. Провайдер мог изменить фильтрацию", "Unreachable domains will be tested. Your ISP may have changed filtering"));
+                    caption(ui, t!(self.s, "В подбор попадут недоступные домены. Провайдер мог изменить фильтрацию", "Unreachable domains will go into the sweep. Your ISP may have changed filtering"));
                 });
             }
         });
