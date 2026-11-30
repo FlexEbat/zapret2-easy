@@ -131,10 +131,8 @@ fn allowed_groups(text: &str) -> Vec<(usize, usize)> {
         let boundary = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
         let open = if boundary && rest.starts_with("t!(") {
             Some(i + 2)
-        } else if rest.starts_with("tr(")
-            && (i == 0 || !chars[i - 1].is_alphanumeric() && chars[i - 1] != '_')
-        {
-            Some(i + 2)
+        } else if rest.starts_with("i18n::tr(") {
+            Some(i + 8)
         } else if rest.starts_with("Text {") || rest.starts_with("Text{") {
             Some(i + rest.find('{').unwrap_or(0))
         } else {

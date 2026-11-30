@@ -15,18 +15,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Format
+        shell: pwsh
+        run: cargo fmt --all --check
+
+      - name: Lint
+        shell: pwsh
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         shell: pwsh
-        run: cargo test
+        run: cargo test --all-features --locked
 
       - name: Build
         shell: pwsh
         run: |
-          cargo build --release
+          cargo build --release --locked
           if ($LASTEXITCODE -ne 0) {
             Write-Warning "Build with the tray icon failed, retrying without it"
-            cargo build --release --no-default-features
+            cargo build --release --locked --no-default-features
           }
 
       - name: Require administrator rights (manifest)
