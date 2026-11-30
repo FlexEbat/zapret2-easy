@@ -1,11 +1,11 @@
-//! Генераторы команд. Все функции чистые: принимают настройки, возвращают текст скрипта.
-//! Источник инструкций: https://denpiligrim.ru/guides/zapret2, официальные репозитории bol-van.
+//! Command generators. Every function is pure: it takes settings and returns the script text.
+//! Instruction source: https://denpiligrim.ru/guides/zapret2 and the official bol-van repositories.
 
 use crate::settings::AppSettings;
 
 pub const SERVICE: &str = "winws2";
 
-/// Экранирование строки для одинарных кавычек PowerShell.
+/// Escapes a string for PowerShell single quotes.
 pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
@@ -17,7 +17,7 @@ fn dir(s: &AppSettings) -> String {
         .to_string()
 }
 
-/// Папка с winws2.exe и драйвером WinDivert внутри релиза zapret2.
+/// The folder with winws2.exe and the WinDivert driver inside the zapret2 release.
 pub fn winws_dir(s: &AppSettings) -> String {
     format!(r"{}\binaries\windows-x86_64", dir(s))
 }
@@ -36,7 +36,7 @@ pub fn extra_hosts_path(s: &AppSettings, i: usize) -> String {
 fn lua_path(s: &AppSettings, name: &str) -> String {
     format!(r"{}\lua\{}", dir(s), name)
 }
-/// Частичный фильтр WinDivert: только начальные пакеты QUIC, без перехвата всего UDP 443.
+/// A partial WinDivert filter: only the first QUIC packets, not all of UDP 443.
 pub fn quic_filter_path(s: &AppSettings) -> String {
     format!(
         r"{}\init.d\windivert.filter.examples\windivert_part.quic_initial_ietf.txt",
@@ -115,7 +115,7 @@ pub fn download(s: &AppSettings) -> String {
     script(&DL_BODY.replace("__DIR__", &ps_quote(&dir(s))))
 }
 
-/// Разбивает строку аргументов на отдельные аргументы (кавычки учитываются).
+/// Splits an argument string into separate arguments (quotes are honoured).
 pub fn split_args(s: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -144,7 +144,7 @@ fn has_opt(args: &[String], name: &str) -> bool {
         .any(|a| a == name || a.starts_with(&format!("{name}=")))
 }
 
-/// Добавляет IPv6-аналоги параметров TTL: в zapret2 для IPv6 они не применяются автоматически.
+/// Adds IPv6 counterparts of TTL parameters: zapret2 does not apply them to IPv6 on its own.
 pub fn augment_ipv6(args: &str) -> String {
     split_args(args)
         .into_iter()
@@ -180,7 +180,7 @@ fn needs_default_payload(args: &[String]) -> bool {
     !has_opt(args, "--payload") && !joined.contains("syndata") && !joined.contains("oob")
 }
 
-/// Один TCP-профиль для HTTPS. `--out-range=-d10` отсекает Lua после первых 10 пакетов с данными.
+/// One TCP profile for HTTPS. `--out-range=-d10` stops Lua after the first 10 data packets.
 pub fn tcp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String> {
     let a = split_args(&if ipv6 {
         augment_ipv6(args)
@@ -199,7 +199,7 @@ pub fn tcp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String
     l
 }
 
-/// Один UDP-профиль для QUIC.
+/// One UDP profile for QUIC.
 pub fn udp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String> {
     let a = split_args(&if ipv6 {
         augment_ipv6(args)
@@ -245,7 +245,7 @@ fn join_conf(lines: Vec<String>) -> String {
     c
 }
 
-/// Конфигурация для одной стратегии на время подбора (без списков доменов).
+/// A configuration for one strategy during the sweep (no domain lists).
 pub fn sweep_conf(s: &AppSettings, args: &str, quic: bool) -> String {
     let mut l = conf_header(s, !quic, quic, needs_empty(args), true);
     l.extend(if quic {
@@ -258,11 +258,11 @@ pub fn sweep_conf(s: &AppSettings, args: &str, quic: bool) -> String {
 
 pub struct Conf {
     pub conf: String,
-    /// Дополнительные файлы со списками доменов: (путь, содержимое).
+    /// Extra domain list files: (path, content).
     pub files: Vec<(String, String)>,
 }
 
-/// Итоговый guide.conf. Сначала профили для отдельных доменов, потом основной, затем QUIC.
+/// The final guide.conf: single-domain profiles first, then the main one, then QUIC.
 pub fn build_conf(s: &AppSettings) -> Option<Conf> {
     let tls = !s.legacy().tls_strategy.trim().is_empty();
     let quic = !s.legacy().quic_strategy.trim().is_empty();
@@ -487,11 +487,11 @@ Write-Output "installed=$e;conf=$c;service=$st;version=$v"
     ))
 }
 
-// ---------------------------------------------------------------- новые сценарии
+// ---------------------------------------------------------------- newer scripts
 
 pub const REPO: &str = "FlexEbat/zapret2-easy";
 
-/// Проверка доступности сайтов через curl.exe (есть в Windows 10/11).
+/// Checks site availability with curl.exe (present in Windows 10 and 11).
 pub fn site_check(domains: &[String]) -> String {
     let list = domains
         .iter()
@@ -513,7 +513,7 @@ foreach ($d in $domains) {
     )
 }
 
-/// Сбор диагностики в файл в «Документах». Журнал приложения читается из `log_file`.
+/// Collects diagnostics into a file in Documents. The application log is read from `log_file`.
 pub fn diagnostics(s: &AppSettings, log_file: &str) -> String {
     script(
         &r#"$out = Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('zapret2-easy-diagnostics-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
@@ -554,7 +554,7 @@ Write-Host ('DIAG|' + $out)
     )
 }
 
-/// Запрос последнего релиза программы на GitHub.
+/// Asks GitHub for the latest release of the program.
 pub fn self_check() -> String {
     script(
         &r#"try {
@@ -570,7 +570,7 @@ pub fn self_check() -> String {
     )
 }
 
-/// Скачивает новую версию рядом с текущим exe и перезапускает программу после выхода.
+/// Downloads the new version next to the current exe and restarts the program after exit.
 pub fn self_update(url: &str, exe: &str, pid: u32) -> String {
     let new = format!("{exe}.new");
     let helper = format!(
@@ -591,7 +591,7 @@ Write-Host 'RESTART'
     )
 }
 
-/// Скачивает текстовый список доменов по ссылке.
+/// Downloads a text list of domains from a link.
 pub fn import_url(url: &str) -> String {
     script(
         &r#"$c = (Invoke-WebRequest -UseBasicParsing -Uri __URL__).Content
@@ -601,7 +601,7 @@ foreach ($l in ($c -split "`n")) { Write-Host ('LIST|' + $l.Trim()) }
     )
 }
 
-/// Аргументы ssh.exe для неинтерактивного запуска скрипта на роутере.
+/// ssh.exe arguments for a non-interactive script run on the router.
 pub fn ssh_args(s: &AppSettings) -> Vec<String> {
     [
         "-p",

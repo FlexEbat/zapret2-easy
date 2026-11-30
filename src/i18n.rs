@@ -1,4 +1,4 @@
-//! Двуязычный интерфейс. Текст скриптов и сообщений переводится таблицей замен.
+//! Two-language interface. Script messages are translated through a phrase table.
 
 // Used by the catalog search and `describe`, which arrive with slices 6 and 16.
 #[allow(dead_code)]
@@ -34,7 +34,7 @@ macro_rules! t {
     };
 }
 
-/// Переводит сообщения внутри сгенерированного скрипта.
+/// Translates the messages inside a generated script.
 pub fn localize(en: bool, mut text: String) -> String {
     if !en {
         return text;
@@ -45,7 +45,7 @@ pub fn localize(en: bool, mut text: String) -> String {
     text
 }
 
-/// Длинные фразы идут раньше коротких: замена выполняется по порядку.
+/// Longer phrases come before shorter ones: replacement runs in order.
 pub const TABLE: &[(&str, &str)] = &[
     ("Нужна 64-разрядная", "A 64-bit"),
     (

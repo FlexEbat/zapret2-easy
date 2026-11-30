@@ -1,4 +1,4 @@
-//! Значок приложения, рисуется кодом: тёмный скруглённый квадрат с бирюзовым индикатором.
+//! The application icon, drawn in code: a dark rounded square with a teal indicator.
 
 pub fn rgba(n: u32) -> Vec<u8> {
     let nf = n as f32;

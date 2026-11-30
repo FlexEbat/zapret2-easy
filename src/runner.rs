@@ -1,4 +1,4 @@
-//! Запуск внешних процессов в фоне с потоковым выводом в интерфейс.
+//! Runs external processes in the background and streams their output to the interface.
 
 use crate::parse::clean_line;
 use std::io::{BufRead, BufReader, Write};
@@ -79,7 +79,7 @@ impl Runner {
         }
     }
 
-    /// Запускает PowerShell-скрипт. Скрипт пишется во временный файл в UTF-8 с BOM.
+    /// Runs a PowerShell script. The script is written to a temporary UTF-8 file with a BOM.
     pub fn run_ps(&mut self, task: Task, script: &str, ctx: &eframe::egui::Context) {
         let path = std::env::temp_dir().join(format!("zapret2-easy-{task:?}.ps1"));
         let mut data = vec![0xEF, 0xBB, 0xBF];
@@ -101,7 +101,7 @@ impl Runner {
         self.spawn(task, cmd, None, ctx);
     }
 
-    /// Запускает подбор стратегий в фоновом потоке.
+    /// Starts the strategy sweep in a background thread.
     pub fn run_sweep(&mut self, params: crate::sweep::Params, ctx: &eframe::egui::Context) {
         self.stop_flag.store(false, Ordering::Relaxed);
         self.busy = Some(Task::Sweep);
@@ -115,7 +115,7 @@ impl Runner {
         });
     }
 
-    /// Выполняет скрипт на роутере через ssh.exe (вход по ключу, без запроса пароля).
+    /// Runs a script on the router through ssh.exe (key login, no password prompt).
     pub fn run_ssh(
         &mut self,
         task: Task,
@@ -128,7 +128,7 @@ impl Runner {
         self.spawn(task, cmd, Some(script), ctx);
     }
 
-    /// Запускает произвольную программу с аргументами.
+    /// Runs any program with arguments.
     pub fn run_program(
         &mut self,
         task: Task,
@@ -226,7 +226,7 @@ impl Runner {
         });
     }
 
-    /// Останавливает текущий процесс вместе с дочерними.
+    /// Stops the current process together with its children.
     pub fn stop(&self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         if let Some(pid) = *self.child.lock().unwrap() {
@@ -253,7 +253,7 @@ fn kill_tree(pid: u32) {
     let _ = Command::new("kill").arg(pid.to_string()).status();
 }
 
-/// Проверка прав администратора (только Windows).
+/// Administrator rights check (Windows only).
 pub fn is_admin() -> bool {
     #[cfg(windows)]
     {
@@ -273,7 +273,7 @@ pub fn is_admin() -> bool {
     }
 }
 
-/// Перезапуск приложения с запросом UAC.
+/// Restarts the application with a UAC prompt.
 pub fn relaunch_as_admin() {
     #[cfg(windows)]
     {
@@ -291,7 +291,7 @@ pub fn relaunch_as_admin() {
     }
 }
 
-/// Открывает окно SSH-терминала.
+/// Opens an SSH terminal window.
 pub fn open_ssh_terminal(cmdline: &str) {
     #[cfg(windows)]
     {

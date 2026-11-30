@@ -1,5 +1,5 @@
-//! Подбор стратегий: перебор кандидатов из каталога zapret2 (blockcheck2.d), запуск winws2 и проверка
-//! широкого набора доменов. Затем план покрытия: минимум стратегий, которые вместе открывают всё.
+//! Strategy sweep: tries candidates from the zapret2 catalog (blockcheck2.d), runs winws2 and checks
+//! a broad set of domains. Then the coverage plan: the fewest strategies that together open everything.
 
 use crate::cmds;
 use crate::runner::{Msg, Task};
@@ -10,7 +10,7 @@ use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::time::Duration;
 
-// ------------------------------------------------------------------ кандидаты
+// ------------------------------------------------------------------ candidates
 
 const POS_TLS: [&str; 9] = [
     "2",
@@ -45,11 +45,11 @@ fn push(v: &mut Vec<String>, s: String) {
     }
 }
 
-/// Кандидаты для HTTPS в порядке убывания «ходовости». Уровни: 0 — очень быстро ... 3 — полностью.
+/// HTTPS candidates, most common first. Levels: 0 is very quick ... 3 is full.
 pub fn tls_candidates(level: usize) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
 
-    // уровень 0: самые ходовые связки
+    // level 0: the most common combinations
     for s in [
         format!("{FAKE}:tcp_md5 --lua-desync=multidisorder:pos=1,midsld"),
         format!("{FAKE}:tcp_md5:tcp_seq=-10000 --lua-desync=multidisorder:pos=1,midsld"),
@@ -77,7 +77,7 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
         return v;
     }
 
-    // уровень 1: все простые разрезы, подделки с основными искажениями, syndata, oob
+    // level 1: all simple splits, fakes with the main distortions, syndata, oob
     for f in ["multisplit", "multidisorder"] {
         for p in POS_TLS {
             push(&mut v, pl(&format!("--lua-desync={f}:pos={p}")));
@@ -115,7 +115,7 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
         return v;
     }
 
-    // уровень 2: TTL, autottl, остальные искажения, faked-разрезы, hostfakesplit, seqovl, wssize
+    // level 2: TTL, autottl, other distortions, faked splits, hostfakesplit, seqovl, wssize
     for ttl in [2, 3, 4, 5, 6, 8, 10, 12] {
         let t = format!("ip_ttl={ttl}:ip6_ttl={ttl}");
         push(&mut v, pl(&format!("{FAKE}:{t}")));
@@ -197,7 +197,7 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
         return v;
     }
 
-    // уровень 3: полный перебор
+    // level 3: the full sweep
     for ttl in 1..=12 {
         for f in ["multisplit", "multidisorder"] {
             for p in ["2", "midsld", "1,midsld"] {
@@ -228,7 +228,7 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
     v
 }
 
-/// Кандидаты для QUIC (HTTP/3).
+/// QUIC (HTTP/3) candidates.
 pub fn quic_candidates(level: usize) -> Vec<String> {
     let q = |s: &str| format!("--payload=quic_initial {s}");
     let mut v: Vec<String> = Vec::new();
@@ -255,12 +255,12 @@ pub fn quic_candidates(level: usize) -> Vec<String> {
     v
 }
 
-/// Грубая оценка длительности: в среднем 6 секунд на стратегию.
+/// A rough duration estimate: 6 seconds per strategy on average.
 pub fn estimate_secs(n: usize) -> usize {
     n * 6
 }
 
-// ------------------------------------------------------------------ план покрытия
+// ------------------------------------------------------------------ coverage plan
 
 #[derive(Clone, Debug)]
 pub struct SweepRes {
@@ -283,15 +283,15 @@ pub struct Spec {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
-    /// Сайты, которые закрыты без обхода.
+    /// Sites that are blocked without a bypass.
     pub blocked: Vec<String>,
-    /// Сколько сайтов открывается и без обхода.
+    /// How many sites open even without a bypass.
     pub open: usize,
-    /// Основная стратегия для всего трафика.
+    /// The main strategy for all traffic.
     pub general: Option<Pick>,
-    /// Дополнительные стратегии для доменов, которые основная не открывает.
+    /// Extra strategies for domains that the main one does not open.
     pub specifics: Vec<Spec>,
-    /// Домены, которые не открыл ни один вариант.
+    /// Domains that no variant opened.
     pub uncovered: Vec<String>,
 }
 
@@ -369,7 +369,7 @@ pub fn build_plan(domains: &[String], baseline: &[bool], results: &[SweepRes]) -
     plan
 }
 
-/// Лучший вариант для QUIC: открывает больше всего недоступных по QUIC доменов.
+/// The best QUIC variant: opens the most domains that QUIC cannot reach.
 pub fn best_quic(baseline: &[bool], results: &[SweepRes]) -> Option<String> {
     results
         .iter()
@@ -386,7 +386,7 @@ pub fn best_quic(baseline: &[bool], results: &[SweepRes]) -> Option<String> {
         .map(|(r, _)| r.args.clone())
 }
 
-// ------------------------------------------------------------------ выполнение
+// ------------------------------------------------------------------ execution
 
 pub struct Params {
     pub s: AppSettings,
@@ -430,7 +430,7 @@ fn curl_ok(domain: &str, http3: bool) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
-/// Проверяет все домены параллельно, порциями по 32.
+/// Checks all domains in parallel, 32 at a time.
 fn test_all(domains: &[String], http3: bool) -> Vec<bool> {
     let mut out = Vec::with_capacity(domains.len());
     for chunk in domains.chunks(32) {
@@ -475,7 +475,7 @@ fn kill_winws() {
     let _ = cmd.status();
 }
 
-/// Запускает winws2 с одной стратегией, проверяет домены, останавливает. None, если winws2 не стартовал.
+/// Runs winws2 with one strategy, checks the domains, stops it. None when winws2 did not start.
 fn try_strategy(p: &Params, args: &str, quic: bool, http3: bool) -> Option<Vec<bool>> {
     let conf = cmds::sweep_conf(&p.s, args, quic);
     let path = std::env::temp_dir().join("zapret2-easy-sweep.conf");
@@ -506,7 +506,7 @@ pub fn parse_bits(s: &str) -> Vec<bool> {
     s.chars().map(|c| c == '1').collect()
 }
 
-/// Основной цикл. Результаты уходят в интерфейс строками `BASE|`, `RES|`, `PROG|`, `INFO|`.
+/// The main loop. Results go to the interface as `BASE|`, `RES|`, `PROG|`, `INFO|` lines.
 pub fn run(p: Params, tx: Sender<Msg>, stop: Arc<AtomicBool>, ctx: eframe::egui::Context) -> bool {
     let send = |line: String| {
         let _ = tx.send(Msg::Line(Task::Sweep, line));
@@ -576,7 +576,7 @@ pub fn run(p: Params, tx: Sender<Msg>, stop: Arc<AtomicBool>, ctx: eframe::egui:
             }
         }
         if http3 && ok_run && !stop.load(Ordering::Relaxed) {
-            // для QUIC своя «база»: что не открывается по HTTP/3 без обхода
+            // QUIC has its own baseline: what does not open over HTTP/3 without a bypass
             let qbase = test_all(&p.domains, true);
             send(format!("QBASE|{}", bits(&qbase)));
             for args in &p.quic {
@@ -659,7 +659,7 @@ mod tests {
             .map(|x| x.to_string())
             .collect();
         let base = [true, false, false, false];
-        // s1 открывает b и c, но ломает a; s2 открывает b и c, не ломает; s3 открывает только d
+        // s1 opens b and c but breaks a; s2 opens b and c and breaks nothing; s3 opens only d
         let res = [
             r("--s1", &[false, true, true, false]),
             r("--s2", &[true, true, true, false]),

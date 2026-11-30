@@ -1,4 +1,4 @@
-//! Значок в области уведомлений Windows. Работает только в Windows при включённой функции `tray`.
+//! The Windows notification area icon. Works only on Windows with the `tray` feature on.
 
 use std::sync::mpsc::Receiver;
 

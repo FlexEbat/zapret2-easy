@@ -1,4 +1,4 @@
-//! Короткие пояснения к параметрам стратегии на человеческом языке.
+//! Short plain-language notes on strategy parameters.
 
 fn base(name: &str, en: bool) -> String {
     let (ru, e): (&str, &str) = match name {
@@ -122,7 +122,7 @@ fn payload(v: &str, en: bool) -> String {
     }
 }
 
-/// Строки с описанием каждого приёма в стратегии.
+/// Lines that describe each technique of a strategy.
 pub fn describe(args: &str, en: bool) -> Vec<String> {
     let mut out = Vec::new();
     for tok in crate::cmds::split_args(args) {

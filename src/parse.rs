@@ -1,6 +1,6 @@
-//! Разбор строк вывода: очистка ANSI и результаты проверки сайтов.
+//! Output line parsing: ANSI cleanup and site check results.
 
-/// Убирает ANSI-последовательности и возвраты каретки из строки вывода.
+/// Removes ANSI sequences and carriage returns from an output line.
 pub fn clean_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut chars = line.chars().peekable();
@@ -23,7 +23,7 @@ pub fn clean_line(line: &str) -> String {
     out
 }
 
-/// Строка проверки сайта: `CHECK|домен|1|мс|код`.
+/// A site check line: `CHECK|domain|1|ms|code`.
 pub fn parse_check(line: &str) -> Option<(String, bool, u64)> {
     let mut it = line.trim().strip_prefix("CHECK|")?.split('|');
     let d = it.next()?.to_string();

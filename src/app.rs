@@ -619,7 +619,7 @@ impl App {
     }
 }
 
-// ------------------------------------------------------------------ виджеты
+// ------------------------------------------------------------------ widgets
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal();
@@ -717,7 +717,7 @@ fn nav_item(ui: &mut Ui, label: &str, selected: bool, dot: Option<Color32>) -> e
     resp
 }
 
-/// Блок с командой. Возвращает true, если нажали «Выполнить» (когда оно доступно).
+/// A block with a command. Returns true when the run button is pressed (if it is available).
 fn code_block(ui: &mut Ui, title: &str, text: &str, run_label: Option<&str>) -> bool {
     let p = pal();
     let mut run = false;
@@ -809,7 +809,7 @@ fn flow_diagram(ui: &mut Ui, en: bool) {
     }
 }
 
-// ------------------------------------------------------------------ страницы
+// ------------------------------------------------------------------ pages
 
 impl App {
     fn win_free(&self) -> bool {
