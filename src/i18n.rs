@@ -34,93 +34,27 @@ macro_rules! t {
     };
 }
 
-/// Translates the messages inside a generated script.
+/// Swaps the English script messages for Russian ones when the interface is Russian.
+/// A message is matched whole, between its quotes, so code is never touched.
 pub fn localize(en: bool, mut text: String) -> String {
-    if !en {
+    if en {
         return text;
     }
-    for (ru, e) in TABLE {
-        text = text.replace(ru, e);
+    for p in crate::catalog::SCRIPT {
+        for quote in ['\'', '"'] {
+            text = text.replace(
+                &format!("{quote}{}{quote}", p.en),
+                &format!("{quote}{}{quote}", p.ru),
+            );
+        }
     }
     text
 }
 
-/// Longer phrases come before shorter ones: replacement runs in order.
-pub const TABLE: &[(&str, &str)] = &[
-    ("Нужна 64-разрядная", "A 64-bit"),
-    (
-        "Не удалось определить версию zapret2",
-        "Could not determine the zapret2 version",
-    ),
-    (
-        "Не удалось сверить контрольные суммы",
-        "Could not verify the checksums",
-    ),
-    ("Контрольные суммы не совпали:", "Checksums do not match:"),
-    ("Проверка контрольных сумм", "Verifying checksums"),
-    ("Проверено файлов:", "Files verified:"),
-    ("Найдена новая версия:", "New version found:"),
-    ("  не совпало  ", "  mismatch  "),
-    (" установлен в", " installed in"),
-    ("Загрузка новой версии", "Downloading the new version"),
-    ("Загрузка", "Downloading"),
-    ("Архив получен:", "Archive received:"),
-    ("МБ", "MB"),
-    ("Проверка файлов в", "Checking files in"),
-    ("Не хватает файлов:", "Missing files:"),
-    ("Папка установки удалена", "Install folder removed"),
-    ("Сначала скачайте комплект.", "Download the bundle first."),
-    ("Не найден", "Not found:"),
-    ("(уровень", "(level"),
-    (
-        "Сначала сохраните конфигурацию.",
-        "Save the configuration first.",
-    ),
-    ("Нет guide.conf", "No guide.conf"),
-    (
-        "Служба установлена и запущена",
-        "Service installed and started",
-    ),
-    (
-        "Служба остановлена. Автозапуск сохранён",
-        "Service stopped. Autostart is kept",
-    ),
-    ("Служба запущена снова", "Service started again"),
-    ("Служба запущена", "Service started"),
-    ("уже есть, пересоздаём", "already exists, recreating"),
-    ("Тип запуска:", "Startup type:"),
-    ("ещё не установлен", "is not installed yet"),
-    ("Сравнение файлов", "Comparing files"),
-    (
-        "Установлена актуальная версия, обновление не требуется",
-        "Already up to date, no update needed",
-    ),
-    ("Изменённых файлов:", "Changed files:"),
-    ("Резервная копия:", "Backup:"),
-    ("Обновление завершено.", "Update finished."),
-    (
-        "и список доменов сохранены",
-        "and the domain list were kept",
-    ),
-    (
-        "Ошибка: не удалось удалить службу. Перезагрузите",
-        "Error: could not remove the service. Restart",
-    ),
-    ("и повторите", "and retry"),
-    ("Службы", "Service"),
-    ("Служба", "Service"),
-    ("удалена", "removed"),
-    ("Драйвер", "Driver"),
-    ("удалён", "removed"),
-    ("Файл обновления повреждён", "The update file is corrupted"),
-    ("Готово", "Done"),
-    ("  нет  ", "  missing  "),
-    (" нет", " missing"),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::SCRIPT;
     use crate::cmds;
     use crate::settings::AppSettings;
 
@@ -128,14 +62,10 @@ mod tests {
         s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
     }
 
-    #[test]
-    fn english_scripts_have_no_russian() {
-        let mut s = AppSettings {
-            en: true,
-            ..AppSettings::default()
-        };
+    fn scripts() -> Vec<String> {
+        let mut s = AppSettings::default();
         s.uninstall_all();
-        let scripts = [
+        vec![
             cmds::download(&s),
             cmds::probe(&s),
             cmds::diagnostics(&s, "x.log"),
@@ -143,19 +73,55 @@ mod tests {
             cmds::service_start(),
             cmds::service_stop(),
             cmds::service_autostart(true),
+            cmds::service_autostart(false),
             cmds::update(&s),
             cmds::uninstall(&s),
             cmds::self_update("https://x/y.exe", "C:\\a.exe", 1),
-        ];
-        for sc in scripts {
-            let out = localize(true, sc);
-            assert!(
-                !has_cyrillic(&out),
-                "left Russian text: {}",
-                out.chars()
-                    .filter(|c| has_cyrillic(&c.to_string()))
-                    .collect::<String>()
-            );
+        ]
+    }
+
+    #[test]
+    fn s0a_8_english_scripts_have_no_russian() {
+        for sc in scripts() {
+            assert!(!has_cyrillic(&localize(true, sc)));
         }
+    }
+
+    #[test]
+    fn s0a_8_russian_scripts_keep_no_english_message() {
+        for sc in scripts() {
+            let out = localize(false, sc);
+            for p in SCRIPT {
+                assert!(
+                    !out.contains(&format!("'{}'", p.en))
+                        && !out.contains(&format!("\"{}\"", p.en)),
+                    "left: {}",
+                    p.en
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn s0a_8_every_script_message_is_used_by_some_script() {
+        let all = scripts().join("\n");
+        for p in SCRIPT {
+            assert!(all.contains(p.en), "unused script message: {}", p.en);
+        }
+    }
+
+    #[test]
+    fn s0a_8_script_messages_are_not_empty_and_differ_between_languages() {
+        for p in SCRIPT {
+            assert!(!p.ru.is_empty() && !p.en.is_empty());
+            assert_ne!(p.ru, p.en);
+            assert!(has_cyrillic(p.ru) && !has_cyrillic(p.en), "{}", p.en);
+        }
+    }
+
+    #[test]
+    fn s0a_8_code_is_not_touched_by_localization() {
+        let out = localize(false, "Get-Service -Name 'x'; Write-Host 'Done'".into());
+        assert!(out.starts_with("Get-Service -Name 'x';"));
     }
 }

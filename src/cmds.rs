@@ -70,10 +70,10 @@ const DL_BODY: &str = r#"function Get-LatestTag {
   }
 }
 $dir = __DIR__
-if (-not [Environment]::Is64BitOperatingSystem) { throw 'Нужна 64-разрядная Windows 10/11' }
+if (-not [Environment]::Is64BitOperatingSystem) { throw 'A 64-bit Windows 10/11' }
 $tag = Get-LatestTag
-if (-not $tag) { throw 'Не удалось определить версию zapret2' }
-Write-Host "Загрузка zapret2 $tag"
+if (-not $tag) { throw 'Could not determine the zapret2 version' }
+Write-Host "Downloading zapret2 $tag"
 $tmp = Join-Path $env:TEMP ('zapret2-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
@@ -83,7 +83,7 @@ try {
   Invoke-WebRequest -UseBasicParsing -Uri "$base/sha256sum.txt" -OutFile (Join-Path $tmp 'sha256sum.txt')
   Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
   $src = (Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1).FullName
-  Write-Host 'Проверка контрольных сумм'
+  Write-Host 'Verifying checksums'
   $bad = 0
   $n = 0
   foreach ($line in Get-Content (Join-Path $tmp 'sha256sum.txt')) {
@@ -93,22 +93,22 @@ try {
     $p = Join-Path $src $rel
     if (Test-Path -LiteralPath $p -PathType Leaf) {
       $n++
-      if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() -ne $hash) { Write-Host "  не совпало  $rel"; $bad++ }
+      if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() -ne $hash) { Write-Host "  mismatch  $rel"; $bad++ }
     }
   }
-  Write-Host "Проверено файлов: $n"
-  if ($n -eq 0) { throw 'Не удалось сверить контрольные суммы' }
-  if ($bad -gt 0) { throw "Контрольные суммы не совпали: $bad" }
+  Write-Host "Files verified: $n"
+  if ($n -eq 0) { throw 'Could not verify the checksums' }
+  if ($bad -gt 0) { throw "Checksums do not match: $bad" }
   $need = @('binaries\windows-x86_64\winws2.exe', 'binaries\windows-x86_64\WinDivert64.sys', 'binaries\windows-x86_64\WinDivert.dll',
             'binaries\windows-x86_64\cygwin1.dll', 'lua\zapret-lib.lua', 'lua\zapret-antidpi.lua')
-  foreach ($f in $need) { if (-not (Test-Path (Join-Path $src $f))) { throw "Не найден $f" } }
+  foreach ($f in $need) { if (-not (Test-Path (Join-Path $src $f))) { throw "Not found: $f" } }
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Copy-Item -Path (Join-Path $src '*') -Destination $dir -Recurse -Force
   Set-Content -Path (Join-Path $dir '.version') -Value $tag -Encoding ASCII
 } finally {
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
-Write-Host "Готово. zapret2 $tag установлен в $dir"
+Write-Host "Done. zapret2 $tag installed in $dir"
 "#;
 
 pub fn download(s: &AppSettings) -> String {
@@ -327,9 +327,9 @@ pub fn service_install(s: &AppSettings) -> String {
     script(&format!(
         r#"$exe = {exe}
 $conf = {conf}
-if (-not (Test-Path $conf)) {{ throw "Нет guide.conf. Сначала сохраните конфигурацию." }}
+if (-not (Test-Path $conf)) {{ throw "No guide.conf. Save the configuration first." }}
 if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{
-  Write-Host "Служба {svc} уже есть, пересоздаём"
+  Write-Host "Service {svc} already exists, recreating"
   Stop-Service -Name '{svc}' -Force -ErrorAction SilentlyContinue
   sc.exe delete '{svc}' | Out-Null
   Start-Sleep -Seconds 1
@@ -339,7 +339,7 @@ New-Service -Name '{svc}' -BinaryPathName $bin -DisplayName 'zapret2 DPI bypass'
 sc.exe description '{svc}' 'zapret2 DPI bypass software' | Out-Null
 Start-Service -Name '{svc}'
 Get-Service -Name '{svc}' | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
-Write-Host "Служба установлена и запущена"
+Write-Host "Service installed and started"
 "#,
         exe = ps_quote(&winws_exe(s)),
         conf = ps_quote(&conf_path(s)),
@@ -349,20 +349,20 @@ Write-Host "Служба установлена и запущена"
 
 pub fn service_start() -> String {
     script(&format!(
-        "Start-Service -Name '{SERVICE}'\nWrite-Host 'Служба запущена'\n"
+        "Start-Service -Name '{SERVICE}'\nWrite-Host 'Service started'\n"
     ))
 }
 
 pub fn service_stop() -> String {
     script(&format!(
-        "Stop-Service -Name '{SERVICE}' -Force\nWrite-Host 'Служба остановлена. Автозапуск сохранён'\n"
+        "Stop-Service -Name '{SERVICE}' -Force\nWrite-Host 'Service stopped. Autostart is kept'\n"
     ))
 }
 
 pub fn service_autostart(enabled: bool) -> String {
     let mode = if enabled { "Automatic" } else { "Manual" };
     script(&format!(
-        "Set-Service -Name '{SERVICE}' -StartupType {mode}\nWrite-Host 'Тип запуска: {mode}'\n"
+        "Set-Service -Name '{SERVICE}' -StartupType {mode}\nWrite-Host 'Startup type: {mode}'\n"
     ))
 }
 
@@ -381,16 +381,16 @@ const UP_BODY: &str = r#"function Get-LatestTag {
   }
 }
 $dir = __DIR__
-if (-not (Test-Path (Join-Path $dir 'binaries\windows-x86_64\winws2.exe'))) { throw 'Zapret 2 ещё не установлен' }
+if (-not (Test-Path (Join-Path $dir 'binaries\windows-x86_64\winws2.exe'))) { throw 'Zapret 2 is not installed yet' }
 $tag = Get-LatestTag
-if (-not $tag) { throw 'Не удалось определить версию zapret2' }
+if (-not $tag) { throw 'Could not determine the zapret2 version' }
 $verFile = Join-Path $dir '.version'
 $cur = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '' }
 if ($tag -eq $cur) {
-  Write-Host "Установлена актуальная версия, обновление не требуется ($tag)"
+  Write-Host "Already up to date, no update needed ($tag)"
   return
 }
-Write-Host "Найдена новая версия: $cur -> $tag"
+Write-Host "New version found: $cur -> $tag"
 $tmp = Join-Path $env:TEMP ('zapret2-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 try {
@@ -400,7 +400,7 @@ try {
   Invoke-WebRequest -UseBasicParsing -Uri "$base/sha256sum.txt" -OutFile (Join-Path $tmp 'sha256sum.txt')
   Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
   $src = (Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1).FullName
-  Write-Host 'Проверка контрольных сумм'
+  Write-Host 'Verifying checksums'
   $bad = 0
   $n = 0
   foreach ($line in Get-Content (Join-Path $tmp 'sha256sum.txt')) {
@@ -410,15 +410,15 @@ try {
     $p = Join-Path $src $rel
     if (Test-Path -LiteralPath $p -PathType Leaf) {
       $n++
-      if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() -ne $hash) { Write-Host "  не совпало  $rel"; $bad++ }
+      if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() -ne $hash) { Write-Host "  mismatch  $rel"; $bad++ }
     }
   }
-  Write-Host "Проверено файлов: $n"
-  if ($n -eq 0) { throw 'Не удалось сверить контрольные суммы' }
-  if ($bad -gt 0) { throw "Контрольные суммы не совпали: $bad" }
+  Write-Host "Files verified: $n"
+  if ($n -eq 0) { throw 'Could not verify the checksums' }
+  if ($bad -gt 0) { throw "Checksums do not match: $bad" }
   $need = @('binaries\windows-x86_64\winws2.exe', 'binaries\windows-x86_64\WinDivert64.sys', 'binaries\windows-x86_64\WinDivert.dll',
             'binaries\windows-x86_64\cygwin1.dll', 'lua\zapret-lib.lua', 'lua\zapret-antidpi.lua')
-  foreach ($f in $need) { if (-not (Test-Path (Join-Path $src $f))) { throw "Не найден $f" } }
+  foreach ($f in $need) { if (-not (Test-Path (Join-Path $src $f))) { throw "Not found: $f" } }
   $svc = Get-Service -Name 'winws2' -ErrorAction SilentlyContinue
   $wasRunning = $svc -and $svc.Status -eq 'Running'
   if ($wasRunning) { Stop-Service -Name 'winws2' -Force }
@@ -429,11 +429,11 @@ try {
     $from = Join-Path $dir $d
     if (Test-Path $from) { Copy-Item -Path $from -Destination (Join-Path $bak $d) -Recurse -Force }
   }
-  Write-Host "Резервная копия: $bak"
+  Write-Host "Backup: $bak"
   Copy-Item -Path (Join-Path $src '*') -Destination $dir -Recurse -Force
   Set-Content -Path $verFile -Value $tag -Encoding ASCII
-  if ($wasRunning) { Start-Service -Name 'winws2'; Write-Host 'Служба запущена снова' }
-  Write-Host "Обновление завершено. guide.conf и список доменов сохранены"
+  if ($wasRunning) { Start-Service -Name 'winws2'; Write-Host 'Service started again' }
+  Write-Host "Update finished. guide.conf and the domain list were kept"
 } finally {
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
@@ -448,25 +448,25 @@ pub fn uninstall(s: &AppSettings) -> String {
         r#"if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{
   Stop-Service -Name '{svc}' -Force -ErrorAction SilentlyContinue
   sc.exe delete '{svc}' | Out-Null
-  if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{ Write-Host "Ошибка: не удалось удалить службу. Перезагрузите Windows и повторите" }}
-  else {{ Write-Host "Служба {svc} удалена" }}
-}} else {{ Write-Host "Службы {svc} нет" }}
+  if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{ Write-Host "Error: could not remove the service. Restart Windows and retry" }}
+  else {{ Write-Host "Service {svc} removed" }}
+}} else {{ Write-Host "Service {svc} missing" }}
 Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
 "#,
         svc = SERVICE
     );
     if s.remove_windivert {
         b.push_str(
-            "foreach ($n in @('WinDivert', 'WinDivert14')) { sc.exe stop $n 2>&1 | Out-Null; sc.exe delete $n 2>&1 | Out-Null }\nWrite-Host 'Драйвер WinDivert удалён'\n",
+            "foreach ($n in @('WinDivert', 'WinDivert14')) { sc.exe stop $n 2>&1 | Out-Null; sc.exe delete $n 2>&1 | Out-Null }\nWrite-Host 'Driver WinDivert removed'\n",
         );
     }
     if s.remove_files {
         b.push_str(&format!(
-            "Remove-Item -Path {} -Recurse -Force -ErrorAction Stop\nWrite-Host 'Папка установки удалена'\n",
+            "Remove-Item -Path {} -Recurse -Force -ErrorAction Stop\nWrite-Host 'Install folder removed'\n",
             ps_quote(&dir(s))
         ));
     }
-    b.push_str("Write-Host 'Готово'\n");
+    b.push_str("Write-Host 'Done'\n");
     script(&b)
 }
 
@@ -579,9 +579,9 @@ pub fn self_update(url: &str, exe: &str, pid: u32) -> String {
         exe = ps_quote(exe),
     );
     script(
-        &r#"Write-Host 'Загрузка новой версии'
+        &r#"Write-Host 'Downloading the new version'
 Invoke-WebRequest -UseBasicParsing -Uri __URL__ -OutFile __NEW__
-if ((Get-Item __NEW__).Length -lt 100000) { throw 'Файл обновления повреждён' }
+if ((Get-Item __NEW__).Length -lt 100000) { throw 'The update file is corrupted' }
 Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', __HELPER__
 Write-Host 'RESTART'
 "#

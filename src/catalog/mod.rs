@@ -9,6 +9,8 @@ mod profile;
 mod router;
 mod texts;
 
+pub use texts::SCRIPT;
+
 use crate::i18n::Lang;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
