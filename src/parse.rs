@@ -38,8 +38,14 @@ mod tests {
 
     #[test]
     fn check_line() {
-        assert_eq!(parse_check("CHECK|youtube.com|1|230|200"), Some(("youtube.com".into(), true, 230)));
-        assert_eq!(parse_check("CHECK|x.org|0|8001|000").map(|c| c.1), Some(false));
+        assert_eq!(
+            parse_check("CHECK|youtube.com|1|230|200"),
+            Some(("youtube.com".into(), true, 230))
+        );
+        assert_eq!(
+            parse_check("CHECK|x.org|0|8001|000").map(|c| c.1),
+            Some(false)
+        );
         assert!(parse_check("hello").is_none());
     }
 

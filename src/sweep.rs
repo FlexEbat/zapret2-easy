@@ -3,7 +3,7 @@
 
 use crate::cmds;
 use crate::runner::{Msg, Task};
-use crate::settings::Settings;
+use crate::settings::AppSettings;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -67,7 +67,11 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
     ] {
         push(&mut v, pl(&s));
     }
-    push(&mut v, "--lua-desync=syndata --payload=tls_client_hello --lua-desync=multidisorder:pos=1,midsld".into());
+    push(
+        &mut v,
+        "--lua-desync=syndata --payload=tls_client_hello --lua-desync=multidisorder:pos=1,midsld"
+            .into(),
+    );
     push(&mut v, "--in-range=-s1 --lua-desync=oob:urp=b".into());
     if level == 0 {
         return v;
@@ -82,12 +86,19 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
     for fool in &FOOLINGS[..4] {
         for f in ["multisplit", "multidisorder"] {
             for p in ["midsld", "1,midsld"] {
-                push(&mut v, pl(&format!("{FAKE}:{fool} --lua-desync={f}:pos={p}")));
+                push(
+                    &mut v,
+                    pl(&format!("{FAKE}:{fool} --lua-desync={f}:pos={p}")),
+                );
             }
         }
     }
     for split in ["", "multisplit", "multidisorder"] {
-        let tail = if split.is_empty() { String::new() } else { format!(" --payload=tls_client_hello --lua-desync={split}") };
+        let tail = if split.is_empty() {
+            String::new()
+        } else {
+            format!(" --payload=tls_client_hello --lua-desync={split}")
+        };
         for sd in [
             "syndata",
             "syndata:blob=0x1603",
@@ -108,17 +119,30 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
     for ttl in [2, 3, 4, 5, 6, 8, 10, 12] {
         let t = format!("ip_ttl={ttl}:ip6_ttl={ttl}");
         push(&mut v, pl(&format!("{FAKE}:{t}")));
-        push(&mut v, pl(&format!("{FAKE}:{t} --lua-desync=multidisorder:pos=1,midsld")));
+        push(
+            &mut v,
+            pl(&format!(
+                "{FAKE}:{t} --lua-desync=multidisorder:pos=1,midsld"
+            )),
+        );
     }
     for d in 1..=5 {
         let t = format!("ip_autottl=-{d},3-20:ip6_autottl=-{d},3-20");
         push(&mut v, pl(&format!("{FAKE}:{t}")));
-        push(&mut v, pl(&format!("{FAKE}:{t} --lua-desync=multidisorder:pos=1,midsld")));
+        push(
+            &mut v,
+            pl(&format!(
+                "{FAKE}:{t} --lua-desync=multidisorder:pos=1,midsld"
+            )),
+        );
     }
     for fool in &FOOLINGS[4..] {
         for f in ["multisplit", "multidisorder"] {
             for p in ["midsld", "1,midsld"] {
-                push(&mut v, pl(&format!("{FAKE}:{fool} --lua-desync={f}:pos={p}")));
+                push(
+                    &mut v,
+                    pl(&format!("{FAKE}:{fool} --lua-desync={f}:pos={p}")),
+                );
             }
         }
     }
@@ -130,16 +154,39 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
         }
     }
     for fool in &FOOLINGS[..3] {
-        for variant in ["", "nofake1:", "nofake2:", "midhost=midsld:", "disorder_after:"] {
-            push(&mut v, pl(&format!("--lua-desync=hostfakesplit:{variant}{fool}")));
+        for variant in [
+            "",
+            "nofake1:",
+            "nofake2:",
+            "midhost=midsld:",
+            "disorder_after:",
+        ] {
+            push(
+                &mut v,
+                pl(&format!("--lua-desync=hostfakesplit:{variant}{fool}")),
+            );
         }
     }
-    push(&mut v, pl("--lua-desync=tcpseg:pos=0,-1:seqovl=1 --lua-desync=drop"));
+    push(
+        &mut v,
+        pl("--lua-desync=tcpseg:pos=0,-1:seqovl=1 --lua-desync=drop"),
+    );
     for p in ["10", "10,sniext+1", "10,sniext+4", "10,midsld"] {
-        push(&mut v, pl(&format!("--lua-desync=multisplit:pos={p}:seqovl=1")));
+        push(
+            &mut v,
+            pl(&format!("--lua-desync=multisplit:pos={p}:seqovl=1")),
+        );
     }
-    for (a, b) in [("1", "2"), ("sniext", "sniext+1"), ("sniext+3", "sniext+4"), ("midsld-1", "midsld")] {
-        push(&mut v, pl(&format!("--lua-desync=multidisorder:pos={b}:seqovl={a}")));
+    for (a, b) in [
+        ("1", "2"),
+        ("sniext", "sniext+1"),
+        ("sniext+3", "sniext+4"),
+        ("midsld-1", "midsld"),
+    ] {
+        push(
+            &mut v,
+            pl(&format!("--lua-desync=multidisorder:pos={b}:seqovl={a}")),
+        );
     }
     for f in ["multisplit", "multidisorder"] {
         for p in POS_TLS {
@@ -154,14 +201,22 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
     for ttl in 1..=12 {
         for f in ["multisplit", "multidisorder"] {
             for p in ["2", "midsld", "1,midsld"] {
-                push(&mut v, pl(&format!("{FAKE}:ip_ttl={ttl}:ip6_ttl={ttl} --lua-desync={f}:pos={p}")));
+                push(
+                    &mut v,
+                    pl(&format!(
+                        "{FAKE}:ip_ttl={ttl}:ip6_ttl={ttl} --lua-desync={f}:pos={p}"
+                    )),
+                );
             }
         }
     }
     for fool in FOOLINGS {
         for f in ["multisplit", "multidisorder"] {
             for p in POS_TLS {
-                push(&mut v, pl(&format!("{FAKE}:{fool} --lua-desync={f}:pos={p}")));
+                push(
+                    &mut v,
+                    pl(&format!("{FAKE}:{fool} --lua-desync={f}:pos={p}")),
+                );
             }
         }
     }
@@ -177,13 +232,21 @@ pub fn tls_candidates(level: usize) -> Vec<String> {
 pub fn quic_candidates(level: usize) -> Vec<String> {
     let q = |s: &str| format!("--payload=quic_initial {s}");
     let mut v: Vec<String> = Vec::new();
-    let reps: &[u32] = if level == 0 { &[6, 11] } else { &[6, 11, 2, 1, 5, 10, 20] };
+    let reps: &[u32] = if level == 0 {
+        &[6, 11]
+    } else {
+        &[6, 11, 2, 1, 5, 10, 20]
+    };
     for r in reps {
-        v.push(q(&format!("--lua-desync=fake:blob=fake_default_quic:repeats={r}")));
+        v.push(q(&format!(
+            "--lua-desync=fake:blob=fake_default_quic:repeats={r}"
+        )));
     }
     if level >= 2 {
         for p in [8, 16, 32, 64] {
-            v.push(q(&format!("--lua-desync=send:ipfrag:ipfrag_pos_udp={p} --lua-desync=drop")));
+            v.push(q(&format!(
+                "--lua-desync=send:ipfrag:ipfrag_pos_udp={p} --lua-desync=drop"
+            )));
         }
         for p in [8, 16, 32, 64] {
             v.push(q(&format!("--lua-desync=fake:blob=fake_default_quic:repeats=6 --lua-desync=send:ipfrag:ipfrag_pos_udp={p} --lua-desync=drop")));
@@ -242,8 +305,13 @@ pub fn build_plan(domains: &[String], baseline: &[bool], results: &[SweepRes]) -
     if blocked.is_empty() {
         return plan;
     }
-    let covers = |r: &SweepRes| -> Vec<usize> { blocked.iter().copied().filter(|&i| r.ok[i]).collect() };
-    let breaks = |r: &SweepRes| -> Vec<usize> { (0..domains.len()).filter(|&i| baseline[i] && !r.ok[i]).collect() };
+    let covers =
+        |r: &SweepRes| -> Vec<usize> { blocked.iter().copied().filter(|&i| r.ok[i]).collect() };
+    let breaks = |r: &SweepRes| -> Vec<usize> {
+        (0..domains.len())
+            .filter(|&i| baseline[i] && !r.ok[i])
+            .collect()
+    };
 
     let best = results
         .iter()
@@ -263,18 +331,38 @@ pub fn build_plan(domains: &[String], baseline: &[bool], results: &[SweepRes]) -
         covers: gc.iter().map(|&i| domains[i].clone()).collect(),
         breaks: breaks(best).iter().map(|&i| domains[i].clone()).collect(),
     });
-    let mut remaining: Vec<usize> = blocked.iter().copied().filter(|i| !gc.contains(i)).collect();
+    let mut remaining: Vec<usize> = blocked
+        .iter()
+        .copied()
+        .filter(|i| !gc.contains(i))
+        .collect();
     for _ in 0..4 {
         if remaining.is_empty() {
             break;
         }
         let pick = results
             .iter()
-            .map(|r| (r, remaining.iter().copied().filter(|&i| r.ok[i]).collect::<Vec<_>>()))
+            .map(|r| {
+                (
+                    r,
+                    remaining
+                        .iter()
+                        .copied()
+                        .filter(|&i| r.ok[i])
+                        .collect::<Vec<_>>(),
+                )
+            })
             .filter(|(_, c)| !c.is_empty())
-            .max_by(|a, b| a.1.len().cmp(&b.1.len()).then(b.0.args.len().cmp(&a.0.args.len())));
+            .max_by(|a, b| {
+                a.1.len()
+                    .cmp(&b.1.len())
+                    .then(b.0.args.len().cmp(&a.0.args.len()))
+            });
         let Some((r, c)) = pick else { break };
-        plan.specifics.push(Spec { args: r.args.clone(), domains: c.iter().map(|&i| domains[i].clone()).collect() });
+        plan.specifics.push(Spec {
+            args: r.args.clone(),
+            domains: c.iter().map(|&i| domains[i].clone()).collect(),
+        });
         remaining.retain(|i| !c.contains(i));
     }
     plan.uncovered = remaining.iter().map(|&i| domains[i].clone()).collect();
@@ -285,7 +373,14 @@ pub fn build_plan(domains: &[String], baseline: &[bool], results: &[SweepRes]) -
 pub fn best_quic(baseline: &[bool], results: &[SweepRes]) -> Option<String> {
     results
         .iter()
-        .map(|r| (r, (0..baseline.len()).filter(|&i| !baseline[i] && r.ok[i]).count()))
+        .map(|r| {
+            (
+                r,
+                (0..baseline.len())
+                    .filter(|&i| !baseline[i] && r.ok[i])
+                    .count(),
+            )
+        })
         .filter(|(_, n)| *n > 0)
         .max_by(|a, b| a.1.cmp(&b.1).then(b.0.args.len().cmp(&a.0.args.len())))
         .map(|(r, _)| r.args.clone())
@@ -294,7 +389,7 @@ pub fn best_quic(baseline: &[bool], results: &[SweepRes]) -> Option<String> {
 // ------------------------------------------------------------------ выполнение
 
 pub struct Params {
-    pub s: Settings,
+    pub s: AppSettings,
     pub domains: Vec<String>,
     pub tls: Vec<String>,
     pub quic: Vec<String>,
@@ -328,7 +423,9 @@ fn curl_ok(domain: &str, http3: bool) -> bool {
     if http3 {
         cmd.arg("--http3-only");
     }
-    cmd.arg(format!("https://{domain}/")).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.arg(format!("https://{domain}/"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     hide(&mut cmd);
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
@@ -338,7 +435,10 @@ fn test_all(domains: &[String], http3: bool) -> Vec<bool> {
     let mut out = Vec::with_capacity(domains.len());
     for chunk in domains.chunks(32) {
         let part: Vec<bool> = std::thread::scope(|sc| {
-            let hs: Vec<_> = chunk.iter().map(|d| sc.spawn(move || curl_ok(d, http3))).collect();
+            let hs: Vec<_> = chunk
+                .iter()
+                .map(|d| sc.spawn(move || curl_ok(d, http3)))
+                .collect();
             hs.into_iter().map(|h| h.join().unwrap_or(false)).collect()
         });
         out.extend(part);
@@ -348,21 +448,29 @@ fn test_all(domains: &[String], http3: bool) -> Vec<bool> {
 
 fn curl_has_http3() -> bool {
     let mut cmd = Command::new(CURL);
-    cmd.arg("--version").stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     hide(&mut cmd);
-    cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).contains("HTTP3")).unwrap_or(false)
+    cmd.output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("HTTP3"))
+        .unwrap_or(false)
 }
 
 fn sc(args: &[&str]) -> String {
     let mut cmd = Command::new("sc.exe");
     cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
     hide(&mut cmd);
-    cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default()
+    cmd.output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
 }
 
 fn kill_winws() {
     let mut cmd = Command::new("taskkill");
-    cmd.args(["/F", "/IM", "winws2.exe", "/T"]).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(["/F", "/IM", "winws2.exe", "/T"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     hide(&mut cmd);
     let _ = cmd.status();
 }
@@ -373,7 +481,10 @@ fn try_strategy(p: &Params, args: &str, quic: bool, http3: bool) -> Option<Vec<b
     let path = std::env::temp_dir().join("zapret2-easy-sweep.conf");
     std::fs::write(&path, conf).ok()?;
     let mut cmd = Command::new(cmds::winws_exe(&p.s));
-    cmd.arg(format!("@{}", path.to_string_lossy())).current_dir(cmds::winws_dir(&p.s)).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.arg(format!("@{}", path.to_string_lossy()))
+        .current_dir(cmds::winws_dir(&p.s))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     hide(&mut cmd);
     let mut child = cmd.spawn().ok()?;
     std::thread::sleep(Duration::from_millis(1600));
@@ -496,13 +607,19 @@ mod tests {
     use super::*;
 
     fn r(args: &str, ok: &[bool]) -> SweepRes {
-        SweepRes { args: args.into(), ok: ok.to_vec() }
+        SweepRes {
+            args: args.into(),
+            ok: ok.to_vec(),
+        }
     }
 
     #[test]
     fn candidates_grow_and_are_unique() {
         let n: Vec<usize> = (0..4).map(|l| tls_candidates(l).len()).collect();
-        assert!(n[0] >= 12 && n[0] < n[1] && n[1] < n[2] && n[2] < n[3], "{n:?}");
+        assert!(
+            n[0] >= 12 && n[0] < n[1] && n[1] < n[2] && n[2] < n[3],
+            "{n:?}"
+        );
         for l in 0..4 {
             let v = tls_candidates(l);
             let mut s = v.clone();
@@ -516,9 +633,19 @@ mod tests {
 
     #[test]
     fn plan_single_strategy_covers_all() {
-        let d: Vec<String> = ["a.com", "b.com", "c.com"].iter().map(|x| x.to_string()).collect();
+        let d: Vec<String> = ["a.com", "b.com", "c.com"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
         let base = [true, false, false];
-        let plan = build_plan(&d, &base, &[r("--s1", &[true, true, true]), r("--s2", &[true, true, false])]);
+        let plan = build_plan(
+            &d,
+            &base,
+            &[
+                r("--s1", &[true, true, true]),
+                r("--s2", &[true, true, false]),
+            ],
+        );
         let g = plan.general.unwrap();
         assert_eq!(g.args, "--s1");
         assert!(plan.specifics.is_empty() && plan.uncovered.is_empty());
@@ -527,10 +654,17 @@ mod tests {
 
     #[test]
     fn plan_uses_specifics_and_penalizes_breakage() {
-        let d: Vec<String> = ["a.com", "b.com", "c.com", "d.com"].iter().map(|x| x.to_string()).collect();
+        let d: Vec<String> = ["a.com", "b.com", "c.com", "d.com"]
+            .iter()
+            .map(|x| x.to_string())
+            .collect();
         let base = [true, false, false, false];
         // s1 открывает b и c, но ломает a; s2 открывает b и c, не ломает; s3 открывает только d
-        let res = [r("--s1", &[false, true, true, false]), r("--s2", &[true, true, true, false]), r("--s3", &[true, false, false, true])];
+        let res = [
+            r("--s1", &[false, true, true, false]),
+            r("--s2", &[true, true, true, false]),
+            r("--s3", &[true, false, false, true]),
+        ];
         let plan = build_plan(&d, &base, &res);
         assert_eq!(plan.general.as_ref().unwrap().args, "--s2");
         assert_eq!(plan.specifics.len(), 1);
@@ -551,11 +685,24 @@ mod tests {
     #[test]
     fn quic_best() {
         let base = [false, false, true];
-        assert_eq!(best_quic(&base, &[r("--a", &[true, false, true]), r("--b", &[true, true, true])]).as_deref(), Some("--b"));
+        assert_eq!(
+            best_quic(
+                &base,
+                &[
+                    r("--a", &[true, false, true]),
+                    r("--b", &[true, true, true])
+                ]
+            )
+            .as_deref(),
+            Some("--b")
+        );
     }
 
     #[test]
     fn bits_roundtrip() {
-        assert_eq!(parse_bits(&bits(&[true, false, true])), vec![true, false, true]);
+        assert_eq!(
+            parse_bits(&bits(&[true, false, true])),
+            vec![true, false, true]
+        );
     }
 }

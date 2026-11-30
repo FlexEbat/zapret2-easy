@@ -15,14 +15,17 @@ pub struct Report {
 
 /// Приводит строку к домену или возвращает None, если это не домен.
 pub fn normalize_domain(raw: &str) -> Option<String> {
-    let mut s = raw.trim().trim_matches(|c| c == '"' || c == '\'' || c == ',' || c == ';').to_lowercase();
+    let mut s = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == ',' || c == ';')
+        .to_lowercase();
     if s.is_empty() || s.starts_with('#') {
         return None;
     }
     if let Some(i) = s.find("://") {
         s = s[i + 3..].to_string();
     }
-    if let Some(i) = s.find(|c: char| c == '/' || c == '?' || c == '#') {
+    if let Some(i) = s.find(['/', '?', '#']) {
         s.truncate(i);
     }
     if let Some(i) = s.rfind('@') {
@@ -110,9 +113,18 @@ mod tests {
 
     #[test]
     fn normalize() {
-        assert_eq!(normalize_domain("https://YouTube.com/watch?v=1").as_deref(), Some("youtube.com"));
-        assert_eq!(normalize_domain("*.discord.com").as_deref(), Some("discord.com"));
-        assert_eq!(normalize_domain("example.org:8443").as_deref(), Some("example.org"));
+        assert_eq!(
+            normalize_domain("https://YouTube.com/watch?v=1").as_deref(),
+            Some("youtube.com")
+        );
+        assert_eq!(
+            normalize_domain("*.discord.com").as_deref(),
+            Some("discord.com")
+        );
+        assert_eq!(
+            normalize_domain("example.org:8443").as_deref(),
+            Some("example.org")
+        );
         assert_eq!(normalize_domain("1.2.3.4"), None);
         assert_eq!(normalize_domain("localhost"), None);
         assert_eq!(normalize_domain("bad_domain.com"), None);
@@ -123,14 +135,28 @@ mod tests {
     fn clean_dedupe_limit() {
         let (out, r) = clean("a.com\nA.com, b.com\n# x\nbad\nc.com", 2);
         assert_eq!(out, "a.com\nb.com");
-        assert_eq!(r, Report { kept: 2, dupes: 1, invalid: 1, trimmed: 1 });
+        assert_eq!(
+            r,
+            Report {
+                kept: 2,
+                dupes: 1,
+                invalid: 1,
+                trimmed: 1
+            }
+        );
     }
 
     #[test]
     fn sample_spreads() {
-        let list = (0..50).map(|i| format!("d{i}.com")).collect::<Vec<_>>().join("\n");
+        let list = (0..50)
+            .map(|i| format!("d{i}.com"))
+            .collect::<Vec<_>>()
+            .join("\n");
         let s = sample(&list, 5);
-        assert_eq!(s, vec!["d0.com", "d10.com", "d20.com", "d30.com", "d40.com"]);
+        assert_eq!(
+            s,
+            vec!["d0.com", "d10.com", "d20.com", "d30.com", "d40.com"]
+        );
         assert_eq!(sample("a.com\nb.com", 5).len(), 2);
         let (_, r) = clean(DEFAULT_SWEEP, 1000);
         assert_eq!(r.invalid + r.dupes, 0);

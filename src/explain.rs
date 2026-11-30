@@ -2,32 +2,77 @@
 
 fn base(name: &str, en: bool) -> String {
     let (ru, e): (&str, &str) = match name {
-        "fake" => ("Отправляет поддельный пакет перед настоящим, DPI разбирает подделку и сбивается", "Sends a decoy packet before the real one so DPI gets misled"),
-        "multisplit" => ("Режет запрос на несколько TCP-сегментов", "Splits the request into several TCP segments"),
-        "multidisorder" => ("Режет запрос на сегменты и отправляет их в обратном порядке", "Splits the request into segments and sends them in reverse order"),
-        "fakedsplit" => ("Режет запрос и вставляет поддельные части между настоящими", "Splits the request and inserts fake parts between the real ones"),
-        "fakeddisorder" => ("То же, но сегменты уходят в обратном порядке", "Same, but segments are sent in reverse order"),
-        "hostfakesplit" => ("Подставляет поддельное имя хоста и режет запрос по нему", "Inserts a fake host name and splits the request around it"),
+        "fake" => (
+            "Отправляет поддельный пакет перед настоящим, DPI разбирает подделку и сбивается",
+            "Sends a decoy packet before the real one so DPI gets misled",
+        ),
+        "multisplit" => (
+            "Режет запрос на несколько TCP-сегментов",
+            "Splits the request into several TCP segments",
+        ),
+        "multidisorder" => (
+            "Режет запрос на сегменты и отправляет их в обратном порядке",
+            "Splits the request into segments and sends them in reverse order",
+        ),
+        "fakedsplit" => (
+            "Режет запрос и вставляет поддельные части между настоящими",
+            "Splits the request and inserts fake parts between the real ones",
+        ),
+        "fakeddisorder" => (
+            "То же, но сегменты уходят в обратном порядке",
+            "Same, but segments are sent in reverse order",
+        ),
+        "hostfakesplit" => (
+            "Подставляет поддельное имя хоста и режет запрос по нему",
+            "Inserts a fake host name and splits the request around it",
+        ),
         "syndata" => ("Кладёт данные в SYN-пакет", "Puts data into the SYN packet"),
-        "oob" => ("Отправляет байт внеполосных (urgent) данных", "Sends an out-of-band (urgent) byte"),
-        "tcpseg" => ("Отправляет заданный фрагмент TCP-потока", "Sends a chosen fragment of the TCP stream"),
+        "oob" => (
+            "Отправляет байт внеполосных (urgent) данных",
+            "Sends an out-of-band (urgent) byte",
+        ),
+        "tcpseg" => (
+            "Отправляет заданный фрагмент TCP-потока",
+            "Sends a chosen fragment of the TCP stream",
+        ),
         "udplen" => ("Меняет длину UDP-пакета", "Changes the UDP packet length"),
         "ipfrag2" => ("Фрагментирует IP-пакет", "Fragments the IP packet"),
         "wssize" => ("Меняет размер TCP-окна", "Changes the TCP window size"),
-        "http_hostcase" => ("Меняет регистр заголовка Host", "Changes the case of the Host header"),
-        "http_domcase" => ("Меняет регистр домена в заголовке Host", "Changes the case of the domain in Host"),
-        "http_methodeol" => ("Добавляет перевод строки перед методом HTTP", "Adds a line break before the HTTP method"),
+        "http_hostcase" => (
+            "Меняет регистр заголовка Host",
+            "Changes the case of the Host header",
+        ),
+        "http_domcase" => (
+            "Меняет регистр домена в заголовке Host",
+            "Changes the case of the domain in Host",
+        ),
+        "http_methodeol" => (
+            "Добавляет перевод строки перед методом HTTP",
+            "Adds a line break before the HTTP method",
+        ),
         "http_unixeol" => ("Использует LF вместо CRLF", "Uses LF instead of CRLF"),
-        _ => return if en { format!("Technique \"{name}\"") } else { format!("Приём «{name}»") },
+        _ => {
+            return if en {
+                format!("Technique \"{name}\"")
+            } else {
+                format!("Приём «{name}»")
+            }
+        }
     };
-    if en { e.into() } else { ru.into() }
+    if en {
+        e.into()
+    } else {
+        ru.into()
+    }
 }
 
 fn param(p: &str, en: bool) -> Option<String> {
     let (k, v) = p.split_once('=').unwrap_or((p, ""));
     let s = match (k, en) {
         ("tcp_md5", false) => "заведомо неверная MD5-опция: сервер отбросит подделку".to_string(),
-        ("tcp_md5", true) => "deliberately wrong MD5 option: the server drops the decoy".to_string(),
+        ("tcp_md5", true) => {
+            "deliberately wrong MD5 option: the server drops the decoy".to_string()
+        }
         ("badsum", false) => "неверная контрольная сумма".to_string(),
         ("badsum", true) => "bad checksum".to_string(),
         ("badseq", false) => "неверный порядковый номер".to_string(),
@@ -53,12 +98,28 @@ fn param(p: &str, en: bool) -> Option<String> {
 
 fn payload(v: &str, en: bool) -> String {
     let (ru, e) = match v {
-        "tls_client_hello" => ("Применяется к первому пакету TLS (ClientHello)", "Applies to the first TLS packet (ClientHello)"),
-        "quic_initial" => ("Применяется к первому пакету QUIC (Initial)", "Applies to the first QUIC packet (Initial)"),
+        "tls_client_hello" => (
+            "Применяется к первому пакету TLS (ClientHello)",
+            "Applies to the first TLS packet (ClientHello)",
+        ),
+        "quic_initial" => (
+            "Применяется к первому пакету QUIC (Initial)",
+            "Applies to the first QUIC packet (Initial)",
+        ),
         "http_req" => ("Применяется к HTTP-запросу", "Applies to the HTTP request"),
-        _ => return if en { format!("Applies to payload: {v}") } else { format!("Применяется к данным: {v}") },
+        _ => {
+            return if en {
+                format!("Applies to payload: {v}")
+            } else {
+                format!("Применяется к данным: {v}")
+            }
+        }
     };
-    if en { e.into() } else { ru.into() }
+    if en {
+        e.into()
+    } else {
+        ru.into()
+    }
 }
 
 /// Строки с описанием каждого приёма в стратегии.
@@ -70,7 +131,11 @@ pub fn describe(args: &str, en: bool) -> Vec<String> {
             let name = it.next().unwrap_or("");
             let notes: Vec<String> = it.filter_map(|p| param(p, en)).collect();
             let b = base(name, en);
-            out.push(if notes.is_empty() { b } else { format!("{b} ({})", notes.join("; ")) });
+            out.push(if notes.is_empty() {
+                b
+            } else {
+                format!("{b} ({})", notes.join("; "))
+            });
         } else if let Some(v) = tok.strip_prefix("--payload=") {
             out.push(payload(v, en));
         }

@@ -1,7 +1,7 @@
 //! Генераторы команд. Все функции чистые: принимают настройки, возвращают текст скрипта.
 //! Источник инструкций: https://denpiligrim.ru/guides/zapret2, официальные репозитории bol-van.
 
-use crate::settings::Settings;
+use crate::settings::AppSettings;
 
 pub const SERVICE: &str = "winws2";
 
@@ -10,33 +10,38 @@ pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 
-fn dir(s: &Settings) -> String {
-    s.install_dir.trim().trim_end_matches(['\\', '/']).to_string()
+fn dir(s: &AppSettings) -> String {
+    s.install_dir
+        .trim()
+        .trim_end_matches(['\\', '/'])
+        .to_string()
 }
-
 
 /// Папка с winws2.exe и драйвером WinDivert внутри релиза zapret2.
-pub fn winws_dir(s: &Settings) -> String {
+pub fn winws_dir(s: &AppSettings) -> String {
     format!(r"{}\binaries\windows-x86_64", dir(s))
 }
-pub fn winws_exe(s: &Settings) -> String {
+pub fn winws_exe(s: &AppSettings) -> String {
     format!(r"{}\winws2.exe", winws_dir(s))
 }
-pub fn conf_path(s: &Settings) -> String {
+pub fn conf_path(s: &AppSettings) -> String {
     format!(r"{}\guide.conf", dir(s))
 }
-pub fn hosts_path(s: &Settings) -> String {
+pub fn hosts_path(s: &AppSettings) -> String {
     format!(r"{}\guide-hosts.txt", dir(s))
 }
-pub fn extra_hosts_path(s: &Settings, i: usize) -> String {
+pub fn extra_hosts_path(s: &AppSettings, i: usize) -> String {
     format!(r"{}\guide-hosts-extra{}.txt", dir(s), i + 1)
 }
-fn lua_path(s: &Settings, name: &str) -> String {
+fn lua_path(s: &AppSettings, name: &str) -> String {
     format!(r"{}\lua\{}", dir(s), name)
 }
 /// Частичный фильтр WinDivert: только начальные пакеты QUIC, без перехвата всего UDP 443.
-pub fn quic_filter_path(s: &Settings) -> String {
-    format!(r"{}\init.d\windivert.filter.examples\windivert_part.quic_initial_ietf.txt", dir(s))
+pub fn quic_filter_path(s: &AppSettings) -> String {
+    format!(
+        r"{}\init.d\windivert.filter.examples\windivert_part.quic_initial_ietf.txt",
+        dir(s)
+    )
 }
 
 const PS_HEAD: &str = "$ErrorActionPreference = 'Stop'\n\
@@ -106,10 +111,9 @@ try {
 Write-Host "Готово. zapret2 $tag установлен в $dir"
 "#;
 
-pub fn download(s: &Settings) -> String {
+pub fn download(s: &AppSettings) -> String {
     script(&DL_BODY.replace("__DIR__", &ps_quote(&dir(s))))
 }
-
 
 /// Разбивает строку аргументов на отдельные аргументы (кавычки учитываются).
 pub fn split_args(s: &str) -> Vec<String> {
@@ -136,7 +140,8 @@ pub fn split_args(s: &str) -> Vec<String> {
 }
 
 fn has_opt(args: &[String], name: &str) -> bool {
-    args.iter().any(|a| a == name || a.starts_with(&format!("{name}=")))
+    args.iter()
+        .any(|a| a == name || a.starts_with(&format!("{name}=")))
 }
 
 /// Добавляет IPv6-аналоги параметров TTL: в zapret2 для IPv6 они не применяются автоматически.
@@ -177,7 +182,11 @@ fn needs_default_payload(args: &[String]) -> bool {
 
 /// Один TCP-профиль для HTTPS. `--out-range=-d10` отсекает Lua после первых 10 пакетов с данными.
 pub fn tcp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String> {
-    let a = split_args(&if ipv6 { augment_ipv6(args) } else { args.to_string() });
+    let a = split_args(&if ipv6 {
+        augment_ipv6(args)
+    } else {
+        args.to_string()
+    });
     let mut l: Vec<String> = vec!["--filter-tcp=443".into(), "--filter-l7=tls".into()];
     if let Some(h) = hostlist {
         l.push(format!("--hostlist={h}"));
@@ -192,7 +201,11 @@ pub fn tcp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String
 
 /// Один UDP-профиль для QUIC.
 pub fn udp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String> {
-    let a = split_args(&if ipv6 { augment_ipv6(args) } else { args.to_string() });
+    let a = split_args(&if ipv6 {
+        augment_ipv6(args)
+    } else {
+        args.to_string()
+    });
     let mut l: Vec<String> = vec!["--filter-udp=443".into(), "--filter-l7=quic".into()];
     if let Some(h) = hostlist {
         l.push(format!("--hostlist={h}"));
@@ -204,7 +217,7 @@ pub fn udp_profile(args: &str, hostlist: Option<&str>, ipv6: bool) -> Vec<String
     l
 }
 
-fn conf_header(s: &Settings, tcp: bool, quic: bool, empty: bool, sweep: bool) -> Vec<String> {
+fn conf_header(s: &AppSettings, tcp: bool, quic: bool, empty: bool, sweep: bool) -> Vec<String> {
     let mut l: Vec<String> = Vec::new();
     if sweep {
         l.push("--wf-priority=2000".into());
@@ -233,9 +246,13 @@ fn join_conf(lines: Vec<String>) -> String {
 }
 
 /// Конфигурация для одной стратегии на время подбора (без списков доменов).
-pub fn sweep_conf(s: &Settings, args: &str, quic: bool) -> String {
+pub fn sweep_conf(s: &AppSettings, args: &str, quic: bool) -> String {
     let mut l = conf_header(s, !quic, quic, needs_empty(args), true);
-    l.extend(if quic { udp_profile(args, None, true) } else { tcp_profile(args, None, true) });
+    l.extend(if quic {
+        udp_profile(args, None, true)
+    } else {
+        tcp_profile(args, None, true)
+    });
     join_conf(l)
 }
 
@@ -246,14 +263,28 @@ pub struct Conf {
 }
 
 /// Итоговый guide.conf. Сначала профили для отдельных доменов, потом основной, затем QUIC.
-pub fn build_conf(s: &Settings) -> Option<Conf> {
-    let tls = !s.tls_strategy.trim().is_empty();
-    let quic = !s.quic_strategy.trim().is_empty();
-    let extras: Vec<_> = s.tls_extra.iter().filter(|e| !e.args.trim().is_empty()).collect();
+pub fn build_conf(s: &AppSettings) -> Option<Conf> {
+    let tls = !s.legacy().tls_strategy.trim().is_empty();
+    let quic = !s.legacy().quic_strategy.trim().is_empty();
+    let extras: Vec<_> = s
+        .legacy()
+        .tls_extra
+        .iter()
+        .filter(|e| !e.args.trim().is_empty())
+        .collect();
     if !tls && !quic && extras.is_empty() {
         return None;
     }
-    let all = format!("{} {} {}", s.tls_strategy, s.quic_strategy, extras.iter().map(|e| e.args.as_str()).collect::<Vec<_>>().join(" "));
+    let all = format!(
+        "{} {} {}",
+        s.legacy().tls_strategy,
+        s.legacy().quic_strategy,
+        extras
+            .iter()
+            .map(|e| e.args.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let mut l = conf_header(s, tls || !extras.is_empty(), quic, needs_empty(&all), false);
     let mut files: Vec<(String, String)> = Vec::new();
     let mut profiles: Vec<Vec<String>> = Vec::new();
@@ -264,17 +295,21 @@ pub fn build_conf(s: &Settings) -> Option<Conf> {
         files.push((path.clone(), format!("{}\r\n", list.replace('\n', "\r\n"))));
         profiles.push(tcp_profile(&e.args, Some(&path), s.ipv6));
     }
-    let hostlist = s.use_hostlist && !s.hosts.trim().is_empty();
+    let hostlist = s.legacy().use_hostlist && !s.legacy().hosts.trim().is_empty();
     if hostlist {
-        let (list, _) = crate::domains::clean(&s.hosts, 1000);
+        let (list, _) = crate::domains::clean(&s.legacy().hosts, 1000);
         files.push((hosts_path(s), format!("{}\r\n", list.replace('\n', "\r\n"))));
     }
     let hp = if hostlist { Some(hosts_path(s)) } else { None };
     if tls {
-        profiles.push(tcp_profile(&s.tls_strategy, hp.as_deref(), s.ipv6));
+        profiles.push(tcp_profile(&s.legacy().tls_strategy, hp.as_deref(), s.ipv6));
     }
     if quic {
-        profiles.push(udp_profile(&s.quic_strategy, hp.as_deref(), s.ipv6));
+        profiles.push(udp_profile(
+            &s.legacy().quic_strategy,
+            hp.as_deref(),
+            s.ipv6,
+        ));
     }
     for (i, p) in profiles.into_iter().enumerate() {
         if i > 0 {
@@ -282,10 +317,13 @@ pub fn build_conf(s: &Settings) -> Option<Conf> {
         }
         l.extend(p);
     }
-    Some(Conf { conf: join_conf(l), files })
+    Some(Conf {
+        conf: join_conf(l),
+        files,
+    })
 }
 
-pub fn service_install(s: &Settings) -> String {
+pub fn service_install(s: &AppSettings) -> String {
     script(&format!(
         r#"$exe = {exe}
 $conf = {conf}
@@ -310,7 +348,9 @@ Write-Host "Служба установлена и запущена"
 }
 
 pub fn service_start() -> String {
-    script(&format!("Start-Service -Name '{SERVICE}'\nWrite-Host 'Служба запущена'\n"))
+    script(&format!(
+        "Start-Service -Name '{SERVICE}'\nWrite-Host 'Служба запущена'\n"
+    ))
 }
 
 pub fn service_stop() -> String {
@@ -399,11 +439,11 @@ try {
 }
 "#;
 
-pub fn update(s: &Settings) -> String {
+pub fn update(s: &AppSettings) -> String {
     script(&UP_BODY.replace("__DIR__", &ps_quote(&dir(s))))
 }
 
-pub fn uninstall(s: &Settings) -> String {
+pub fn uninstall(s: &AppSettings) -> String {
     let mut b = format!(
         r#"if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{
   Stop-Service -Name '{svc}' -Force -ErrorAction SilentlyContinue
@@ -416,9 +456,9 @@ Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
         svc = SERVICE
     );
     if s.remove_windivert {
-        b.push_str(&format!(
-            "foreach ($n in @('WinDivert', 'WinDivert14')) {{ sc.exe stop $n 2>&1 | Out-Null; sc.exe delete $n 2>&1 | Out-Null }}\nWrite-Host 'Драйвер WinDivert удалён'\n"
-        ));
+        b.push_str(
+            "foreach ($n in @('WinDivert', 'WinDivert14')) { sc.exe stop $n 2>&1 | Out-Null; sc.exe delete $n 2>&1 | Out-Null }\nWrite-Host 'Драйвер WinDivert удалён'\n",
+        );
     }
     if s.remove_files {
         b.push_str(&format!(
@@ -430,7 +470,7 @@ Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
     script(&b)
 }
 
-pub fn probe(s: &Settings) -> String {
+pub fn probe(s: &AppSettings) -> String {
     script(&format!(
         r#"$e = Test-Path {exe}
 $c = Test-Path {conf}
@@ -453,7 +493,11 @@ pub const REPO: &str = "FlexEbat/zapret2-easy";
 
 /// Проверка доступности сайтов через curl.exe (есть в Windows 10/11).
 pub fn site_check(domains: &[String]) -> String {
-    let list = domains.iter().map(|d| ps_quote(d)).collect::<Vec<_>>().join(", ");
+    let list = domains
+        .iter()
+        .map(|d| ps_quote(d))
+        .collect::<Vec<_>>()
+        .join(", ");
     script(
         &r#"$domains = @(__LIST__)
 foreach ($d in $domains) {
@@ -470,7 +514,7 @@ foreach ($d in $domains) {
 }
 
 /// Сбор диагностики в файл в «Документах». Журнал приложения читается из `log_file`.
-pub fn diagnostics(s: &Settings, log_file: &str) -> String {
+pub fn diagnostics(s: &AppSettings, log_file: &str) -> String {
     script(
         &r#"$out = Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('zapret2-easy-diagnostics-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
 $sb = New-Object System.Text.StringBuilder
@@ -558,7 +602,7 @@ foreach ($l in ($c -split "`n")) { Write-Host ('LIST|' + $l.Trim()) }
 }
 
 /// Аргументы ssh.exe для неинтерактивного запуска скрипта на роутере.
-pub fn ssh_args(s: &Settings) -> Vec<String> {
+pub fn ssh_args(s: &AppSettings) -> Vec<String> {
     [
         "-p",
         s.ow_port.trim(),
@@ -583,19 +627,19 @@ pub fn ow_check() -> String {
 
 // ---------------------------------------------------------------- OpenWrt
 
-fn ow_dir(s: &Settings) -> String {
+fn ow_dir(s: &AppSettings) -> String {
     format!("/tmp/zapret2-{}", s.ow_version.trim())
 }
-fn ow_url(s: &Settings) -> String {
+fn ow_url(s: &AppSettings) -> String {
     let v = s.ow_version.trim();
     format!("https://github.com/bol-van/zapret2/releases/download/{v}/zapret2-{v}-openwrt-embedded.tar.gz")
 }
 
-pub fn ow_ssh(s: &Settings) -> String {
+pub fn ow_ssh(s: &AppSettings) -> String {
     format!("ssh -p {} root@{}", s.ow_port.trim(), s.ow_host.trim())
 }
 
-pub fn ow_download(s: &Settings) -> String {
+pub fn ow_download(s: &AppSettings) -> String {
     format!(
         "(opkg update && opkg install curl ca-bundle) >/dev/null 2>&1 || apk add curl ca-bundle\n\
 cd /tmp && curl -fL -o zapret2.tar.gz {url} && tar -xzf zapret2.tar.gz\n\
@@ -605,9 +649,13 @@ ls {dir}\n",
     )
 }
 
-pub fn ow_blockcheck(s: &Settings) -> String {
+pub fn ow_blockcheck(s: &AppSettings) -> String {
     let list = crate::domains::sample(&s.domains, 5);
-    let domains = if list.is_empty() { "rutracker.org".to_string() } else { list.join(" ") };
+    let domains = if list.is_empty() {
+        "rutracker.org".to_string()
+    } else {
+        list.join(" ")
+    };
     format!(
         "cd {dir}\nBATCH=1 DOMAINS=\"{domains}\" IPVS=\"{ipvs}\" ENABLE_HTTP=0 ENABLE_HTTPS_TLS12=1 ENABLE_HTTP3={quic} SCANLEVEL={level} sh blockcheck2.sh\n",
         dir = ow_dir(s),
@@ -617,28 +665,52 @@ pub fn ow_blockcheck(s: &Settings) -> String {
     )
 }
 
-pub fn ow_install(s: &Settings) -> String {
+pub fn ow_install(s: &AppSettings) -> String {
     let ipset = "/opt/zapret2/ipset";
-    let extras: Vec<_> = s.tls_extra.iter().filter(|e| !e.args.trim().is_empty()).collect();
-    let hostlist = s.use_hostlist && !s.hosts.trim().is_empty();
+    let extras: Vec<_> = s
+        .legacy()
+        .tls_extra
+        .iter()
+        .filter(|e| !e.args.trim().is_empty())
+        .collect();
+    let hostlist = s.legacy().use_hostlist && !s.legacy().hosts.trim().is_empty();
     let mut profiles: Vec<String> = Vec::new();
     let mut files = String::new();
     for (i, e) in extras.iter().enumerate() {
         let path = format!("{ipset}/zapret-hosts-extra{}.txt", i + 1);
         let (list, _) = crate::domains::clean(&e.hosts, 1000);
-        files.push_str(&format!("cat > ipset/zapret-hosts-extra{}.txt <<'EOF'\n{list}\nEOF\n", i + 1));
+        files.push_str(&format!(
+            "cat > ipset/zapret-hosts-extra{}.txt <<'EOF'\n{list}\nEOF\n",
+            i + 1
+        ));
         profiles.push(tcp_profile(&e.args, Some(&path), s.ipv6).join(" "));
     }
     let hp = format!("{ipset}/zapret-hosts-user.txt");
     if hostlist {
-        let (list, _) = crate::domains::clean(&s.hosts, 1000);
-        files.push_str(&format!("cat > ipset/zapret-hosts-user.txt <<'EOF'\n{list}\nEOF\n"));
+        let (list, _) = crate::domains::clean(&s.legacy().hosts, 1000);
+        files.push_str(&format!(
+            "cat > ipset/zapret-hosts-user.txt <<'EOF'\n{list}\nEOF\n"
+        ));
     }
-    if !s.tls_strategy.trim().is_empty() {
-        profiles.push(tcp_profile(&s.tls_strategy, if hostlist { Some(hp.as_str()) } else { None }, s.ipv6).join(" "));
+    if !s.legacy().tls_strategy.trim().is_empty() {
+        profiles.push(
+            tcp_profile(
+                &s.legacy().tls_strategy,
+                if hostlist { Some(hp.as_str()) } else { None },
+                s.ipv6,
+            )
+            .join(" "),
+        );
     }
-    if !s.quic_strategy.trim().is_empty() {
-        profiles.push(udp_profile(&s.quic_strategy, if hostlist { Some(hp.as_str()) } else { None }, s.ipv6).join(" "));
+    if !s.legacy().quic_strategy.trim().is_empty() {
+        profiles.push(
+            udp_profile(
+                &s.legacy().quic_strategy,
+                if hostlist { Some(hp.as_str()) } else { None },
+                s.ipv6,
+            )
+            .join(" "),
+        );
     }
     let opt = profiles.join("\n--new\n");
     format!(
@@ -652,7 +724,7 @@ pub fn ow_service(action: &str) -> String {
     format!("/etc/init.d/zapret2 {action}\n")
 }
 
-pub fn ow_update(s: &Settings) -> String {
+pub fn ow_update(s: &AppSettings) -> String {
     let dir = ow_dir(s);
     format!(
         "B=/root/zapret2-backup-$(date +%Y%m%d-%H%M%S)\nmkdir -p $B && cp -a /opt/zapret2/config /opt/zapret2/ipset $B/\n\
@@ -672,16 +744,19 @@ pub fn ow_uninstall() -> String {
 mod tests {
     use super::*;
 
-    fn st() -> Settings {
-        let mut s = Settings::default();
-        s.tls_strategy = "--payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:ip_ttl=4 --lua-desync=multidisorder:pos=1,midsld".into();
-        s.quic_strategy = "--lua-desync=fake:blob=fake_default_quic:repeats=6".into();
+    fn st() -> AppSettings {
+        let mut s = AppSettings::default();
+        s.legacy_mut().tls_strategy = "--payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:ip_ttl=4 --lua-desync=multidisorder:pos=1,midsld".into();
+        s.legacy_mut().quic_strategy = "--lua-desync=fake:blob=fake_default_quic:repeats=6".into();
         s
     }
 
     #[test]
     fn split() {
-        assert_eq!(split_args(r#"--a=1 "--b=x y" '--c=z'"#), vec!["--a=1", "--b=x y", "--c=z"]);
+        assert_eq!(
+            split_args(r#"--a=1 "--b=x y" '--c=z'"#),
+            vec!["--a=1", "--b=x y", "--c=z"]
+        );
     }
 
     #[test]
@@ -689,10 +764,20 @@ mod tests {
         let c = build_conf(&st()).unwrap();
         let lines: Vec<&str> = c.conf.lines().collect();
         assert_eq!(lines[0], "--wf-tcp-out=443", "ipv6 on: no l3 restriction");
-        assert!(c.conf.contains("windivert_part.quic_initial_ietf.txt"), "QUIC uses a payload filter");
+        assert!(
+            c.conf.contains("windivert_part.quic_initial_ietf.txt"),
+            "QUIC uses a payload filter"
+        );
         assert!(!c.conf.contains("--wf-udp-out"), "no full UDP interception");
-        assert!(c.conf.contains("--out-range=-d10"), "TCP profile limited to 10 data packets");
-        assert_eq!(c.conf.matches("--payload=tls_client_hello").count(), 1, "payload not duplicated");
+        assert!(
+            c.conf.contains("--out-range=-d10"),
+            "TCP profile limited to 10 data packets"
+        );
+        assert_eq!(
+            c.conf.matches("--payload=tls_client_hello").count(),
+            1,
+            "payload not duplicated"
+        );
         assert!(c.conf.contains("--payload=quic_initial"));
         assert!(c.conf.contains("--new"));
         assert!(c.conf.contains("ip6_ttl=4"), "IPv6 TTL counterpart added");
@@ -703,21 +788,30 @@ mod tests {
     fn conf_ipv4_only_and_empty_payload() {
         let mut s = st();
         s.ipv6 = false;
-        s.tls_strategy = "--lua-desync=fake:blob=fake_default_tls:ip_ttl=3 --payload=empty --out-range=s1<d1 --lua-desync=pktmod:ip_ttl=1".into();
+        s.legacy_mut().tls_strategy = "--lua-desync=fake:blob=fake_default_tls:ip_ttl=3 --payload=empty --out-range=s1<d1 --lua-desync=pktmod:ip_ttl=1".into();
         let c = build_conf(&s).unwrap();
         assert_eq!(c.conf.lines().next().unwrap(), "--wf-l3=ipv4");
-        assert!(c.conf.contains("--wf-tcp-empty=1"), "empty packets needed for pktmod");
+        assert!(
+            c.conf.contains("--wf-tcp-empty=1"),
+            "empty packets needed for pktmod"
+        );
         assert!(!c.conf.contains("ip6_ttl"));
     }
 
     #[test]
     fn conf_specific_profiles_come_first() {
         let mut s = st();
-        s.tls_extra.push(crate::settings::Extra { args: "--payload=tls_client_hello --lua-desync=multisplit:pos=2".into(), hosts: "a.com\nb.com".into() });
+        s.legacy_mut().tls_extra.push(crate::settings::Extra {
+            args: "--payload=tls_client_hello --lua-desync=multisplit:pos=2".into(),
+            hosts: "a.com\nb.com".into(),
+        });
         let c = build_conf(&s).unwrap();
         let first_host = c.conf.find("--hostlist=").unwrap();
         let general = c.conf.find("tcp_md5").unwrap();
-        assert!(first_host < general, "specific profile precedes the general one");
+        assert!(
+            first_host < general,
+            "specific profile precedes the general one"
+        );
         assert_eq!(c.files.len(), 1);
         assert!(c.files[0].1.contains("a.com"));
     }
@@ -725,13 +819,13 @@ mod tests {
     #[test]
     fn conf_hostlist_optional() {
         let mut s = st();
-        s.use_hostlist = true;
-        s.hosts = "x.com".into();
+        s.legacy_mut().use_hostlist = true;
+        s.legacy_mut().hosts = "x.com".into();
         let c = build_conf(&s).unwrap();
         assert!(c.conf.contains("--hostlist="));
         assert_eq!(c.files.len(), 1);
-        s.tls_strategy.clear();
-        s.quic_strategy.clear();
+        s.legacy_mut().tls_strategy.clear();
+        s.legacy_mut().quic_strategy.clear();
         assert!(build_conf(&s).is_none());
     }
 
@@ -745,9 +839,12 @@ mod tests {
 
     #[test]
     fn sweep_conf_is_isolated() {
-        let c = sweep_conf(&Settings::default(), "--lua-desync=syndata", false);
+        let c = sweep_conf(&AppSettings::default(), "--lua-desync=syndata", false);
         assert!(c.contains("--wf-priority=2000") && c.contains("--wf-l3=ipv4"));
-        assert!(!c.contains("--payload=tls_client_hello"), "syndata gets no default payload");
+        assert!(
+            !c.contains("--payload=tls_client_hello"),
+            "syndata gets no default payload"
+        );
         assert!(!c.contains("--hostlist"));
     }
 
@@ -757,7 +854,10 @@ mod tests {
         let c = site_check(&["a.com".to_string(), "b'c.com".to_string()]);
         assert!(c.contains("'a.com', 'b''c.com'") && c.contains("CHECK|"));
         assert!(download(&s).contains("sha256sum.txt") && download(&s).contains("bol-van/zapret2"));
-        assert!(!download(&s).contains("zapret-win-bundle"), "only the zapret2 repository is used");
+        assert!(
+            !download(&s).contains("zapret-win-bundle"),
+            "only the zapret2 repository is used"
+        );
         assert!(update(&s).contains(".version") && probe(&s).contains("version="));
         assert!(diagnostics(&s, "x.log").contains("DIAG|"));
         let u = self_update("https://x/y.exe", r"C:\app\z.exe", 42);
@@ -775,8 +875,8 @@ mod tests {
     #[test]
     fn openwrt_install_has_config() {
         let mut s = st();
-        s.use_hostlist = true;
-        s.hosts = "x.com".into();
+        s.legacy_mut().use_hostlist = true;
+        s.legacy_mut().hosts = "x.com".into();
         let t = ow_install(&s);
         assert!(t.contains("MODE_FILTER=none"));
         assert!(t.contains("--hostlist=/opt/zapret2/ipset/zapret-hosts-user.txt"));

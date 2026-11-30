@@ -22,9 +22,33 @@ impl Tray {
         use tray_icon::menu::{Menu, MenuEvent, MenuItem};
         use tray_icon::{Icon, TrayIconBuilder};
 
-        let show = MenuItem::new(if en { "Show window" } else { "Показать окно" }, true, None);
-        let start = MenuItem::new(if en { "Start service" } else { "Запустить службу" }, true, None);
-        let stop = MenuItem::new(if en { "Stop service" } else { "Остановить службу" }, true, None);
+        let show = MenuItem::new(
+            if en {
+                "Show window"
+            } else {
+                "Показать окно"
+            },
+            true,
+            None,
+        );
+        let start = MenuItem::new(
+            if en {
+                "Start service"
+            } else {
+                "Запустить службу"
+            },
+            true,
+            None,
+        );
+        let stop = MenuItem::new(
+            if en {
+                "Stop service"
+            } else {
+                "Остановить службу"
+            },
+            true,
+            None,
+        );
         let quit = MenuItem::new(if en { "Quit" } else { "Выход" }, true, None);
         let menu = Menu::new();
         for item in [&show, &start, &stop, &quit] {
@@ -39,7 +63,12 @@ impl Tray {
             .ok()?;
 
         let (tx, rx) = std::sync::mpsc::channel();
-        let (show_id, start_id, stop_id, quit_id) = (show.id().clone(), start.id().clone(), stop.id().clone(), quit.id().clone());
+        let (show_id, start_id, stop_id, quit_id) = (
+            show.id().clone(),
+            start.id().clone(),
+            stop.id().clone(),
+            quit.id().clone(),
+        );
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             while let Ok(ev) = MenuEvent::receiver().recv() {

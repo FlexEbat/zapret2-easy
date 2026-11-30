@@ -3,8 +3,8 @@
 use crate::parse::clean_line;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -46,7 +46,11 @@ impl Task {
             Task::ImportUrl => ("Загрузка списка доменов", "Downloading the domain list"),
             Task::Ssh => ("Команда по SSH", "SSH command"),
         };
-        if en { e } else { ru }
+        if en {
+            e
+        } else {
+            ru
+        }
     }
 }
 
@@ -66,7 +70,13 @@ pub struct Runner {
 impl Runner {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Self { tx, rx, child: Arc::new(Mutex::new(None)), stop_flag: Arc::new(AtomicBool::new(false)), busy: None }
+        Self {
+            tx,
+            rx,
+            child: Arc::new(Mutex::new(None)),
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            busy: None,
+        }
     }
 
     /// Запускает PowerShell-скрипт. Скрипт пишется во временный файл в UTF-8 с BOM.
@@ -75,12 +85,19 @@ impl Runner {
         let mut data = vec![0xEF, 0xBB, 0xBF];
         data.extend_from_slice(script.as_bytes());
         if let Err(e) = std::fs::write(&path, data) {
-            let _ = self.tx.send(Msg::Line(task, format!("Не удалось записать скрипт: {e}")));
+            let _ = self
+                .tx
+                .send(Msg::Line(task, format!("Не удалось записать скрипт: {e}")));
             let _ = self.tx.send(Msg::Done(task, false));
             return;
         }
-        let mut cmd = Command::new(if cfg!(windows) { "powershell.exe" } else { "pwsh" });
-        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]).arg(&path);
+        let mut cmd = Command::new(if cfg!(windows) {
+            "powershell.exe"
+        } else {
+            "pwsh"
+        });
+        cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&path);
         self.spawn(task, cmd, None, ctx);
     }
 
@@ -99,14 +116,27 @@ impl Runner {
     }
 
     /// Выполняет скрипт на роутере через ssh.exe (вход по ключу, без запроса пароля).
-    pub fn run_ssh(&mut self, task: Task, args: &[String], script: String, ctx: &eframe::egui::Context) {
+    pub fn run_ssh(
+        &mut self,
+        task: Task,
+        args: &[String],
+        script: String,
+        ctx: &eframe::egui::Context,
+    ) {
         let mut cmd = Command::new("ssh");
         cmd.args(args);
         self.spawn(task, cmd, Some(script), ctx);
     }
 
     /// Запускает произвольную программу с аргументами.
-    pub fn run_program(&mut self, task: Task, program: &str, args: &[String], cwd: Option<&str>, ctx: &eframe::egui::Context) {
+    pub fn run_program(
+        &mut self,
+        task: Task,
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        ctx: &eframe::egui::Context,
+    ) {
         let mut cmd = Command::new(program);
         cmd.args(args);
         if let Some(c) = cwd {
@@ -115,19 +145,32 @@ impl Runner {
         self.spawn(task, cmd, None, ctx);
     }
 
-    fn spawn(&mut self, task: Task, mut cmd: Command, stdin: Option<String>, ctx: &eframe::egui::Context) {
+    fn spawn(
+        &mut self,
+        task: Task,
+        mut cmd: Command,
+        stdin: Option<String>,
+        ctx: &eframe::egui::Context,
+    ) {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-        cmd.stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+        cmd.stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
 
         let mut child: Child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = self.tx.send(Msg::Line(task, format!("Не удалось запустить процесс: {e}")));
+                let _ = self.tx.send(Msg::Line(
+                    task,
+                    format!("Не удалось запустить процесс: {e}"),
+                ));
                 let _ = self.tx.send(Msg::Done(task, false));
                 return;
             }
@@ -145,7 +188,9 @@ impl Runner {
         let ctx = ctx.clone();
 
         thread::spawn(move || {
-            let pump = |stream: Option<Box<dyn std::io::Read + Send>>, tx: Sender<Msg>, ctx: eframe::egui::Context| {
+            let pump = |stream: Option<Box<dyn std::io::Read + Send>>,
+                        tx: Sender<Msg>,
+                        ctx: eframe::egui::Context| {
                 thread::spawn(move || {
                     if let Some(s) = stream {
                         let mut r = BufReader::new(s);
@@ -161,8 +206,16 @@ impl Runner {
                     }
                 })
             };
-            let h1 = pump(out.map(|o| Box::new(o) as Box<dyn std::io::Read + Send>), tx.clone(), ctx.clone());
-            let h2 = pump(err.map(|e| Box::new(e) as Box<dyn std::io::Read + Send>), tx.clone(), ctx.clone());
+            let h1 = pump(
+                out.map(|o| Box::new(o) as Box<dyn std::io::Read + Send>),
+                tx.clone(),
+                ctx.clone(),
+            );
+            let h2 = pump(
+                err.map(|e| Box::new(e) as Box<dyn std::io::Read + Send>),
+                tx.clone(),
+                ctx.clone(),
+            );
             let status = child.wait();
             let _ = h1.join();
             let _ = h2.join();
@@ -242,10 +295,21 @@ pub fn relaunch_as_admin() {
 pub fn open_ssh_terminal(cmdline: &str) {
     #[cfg(windows)]
     {
-        let _ = Command::new("cmd").args(["/C", "start", "SSH", "cmd", "/K", cmdline]).spawn();
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "SSH", "cmd", "/K", cmdline])
+            .spawn();
     }
     #[cfg(not(windows))]
     {
-        let _ = Command::new("x-terminal-emulator").args(["-e", cmdline]).spawn();
+        let _ = Command::new("x-terminal-emulator")
+            .args(["-e", cmdline])
+            .spawn();
     }
+}
+
+/// Opens the file manager with the file selected.
+pub fn show_in_folder(path: &str) {
+    let _ = Command::new("explorer")
+        .arg(format!("/select,{path}"))
+        .spawn();
 }

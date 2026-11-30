@@ -1,156 +1,125 @@
-//! Настройки приложения, сохраняются в JSON рядом с профилем пользователя.
+//! Application settings (section 4.3 of tech.md). The file layout and migration live in `model/storage.rs`.
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Дополнительная стратегия только для части доменов (результат плана покрытия).
+/// An extra strategy for a part of the domains (a result of the coverage plan).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Extra {
     pub args: String,
     pub hosts: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// The strategy fields of schema 1, kept unchanged until slice 7 converts them into profiles.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
-pub struct Settings {
+pub struct Legacy {
+    pub tls_strategy: String,
+    pub quic_strategy: String,
+    pub tls_extra: Vec<Extra>,
+    pub hosts: String,
+    pub use_hostlist: bool,
+}
+
+/// Screen level of the settings catalog.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenLevel {
+    #[default]
+    Basic,
+    Advanced,
+    Expert,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct AppSettings {
     pub en: bool,
     pub light: bool,
     pub tray: bool,
-    pub tls_extra: Vec<Extra>,
+    pub install_dir: String,
+    pub domains: String,
+    pub scan_level: usize,
+    pub test_http3: bool,
     pub ipv6: bool,
     pub list_src: String,
     pub cfg_path: String,
-    pub install_dir: String,
-    // blockcheck2
-    pub domains: String,
-    pub test_tls12: bool,
-    pub test_http3: bool,
-    pub scan_level: usize,
-    // готовые стратегии
-    pub tls_strategy: String,
-    pub quic_strategy: String,
-    pub hosts: String,
-    pub use_hostlist: bool,
-    // удаление
     pub remove_windivert: bool,
     pub remove_files: bool,
-    // OpenWrt
     pub ow_host: String,
     pub ow_port: String,
     pub ow_version: String,
     pub ow_lan: String,
+    pub level: ScreenLevel,
+    pub show_flags: bool,
+    pub legacy: Option<Legacy>,
 }
 
-impl Default for Settings {
+impl Default for AppSettings {
     fn default() -> Self {
         Self {
             en: false,
             light: false,
             tray: false,
-            tls_extra: Vec::new(),
+            install_dir: r"C:\zapret2".into(),
+            domains: crate::domains::DEFAULT_SWEEP.into(),
+            scan_level: 1,
+            test_http3: false,
             ipv6: true,
             list_src: String::new(),
             cfg_path: default_cfg_path(),
-            install_dir: r"C:\zapret2".into(),
-            domains: crate::domains::DEFAULT_SWEEP.into(),
-            test_tls12: true,
-            test_http3: false,
-            scan_level: 1,
-            tls_strategy: String::new(),
-            quic_strategy: String::new(),
-            hosts: String::new(),
-            use_hostlist: false,
             remove_windivert: false,
             remove_files: false,
             ow_host: "192.168.1.1".into(),
             ow_port: "22".into(),
             ow_version: "v1.0.7".into(),
             ow_lan: "lan".into(),
+            level: ScreenLevel::Basic,
+            show_flags: false,
+            legacy: None,
         }
     }
 }
 
-pub const SCAN_LEVELS: [(&str, &str); 4] = [
-    ("veryquick", "Очень быстро"),
-    ("quick", "Быстро"),
-    ("standard", "Стандартно"),
-    ("force", "Полностью"),
-];
+/// Sweep depth keys passed to blockcheck2, indexed by `scan_level`.
+pub const SCAN_KEYS: [&str; 4] = ["veryquick", "quick", "standard", "force"];
+
+static NO_LEGACY: Legacy = Legacy {
+    tls_strategy: String::new(),
+    quic_strategy: String::new(),
+    tls_extra: Vec::new(),
+    hosts: String::new(),
+    use_hostlist: false,
+};
 
 pub fn default_cfg_path() -> String {
     let base = std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("Documents").join("zapret2-easy-config.json").to_string_lossy().into_owned()
+    base.join("Documents")
+        .join("zapret2-easy-config.json")
+        .to_string_lossy()
+        .into_owned()
 }
 
-fn config_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("zapret2-easy").join("settings.json")
-}
-
-impl Settings {
-    pub fn load() -> Self {
-        std::fs::read_to_string(config_path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+impl AppSettings {
+    /// The schema 1 strategy fields, empty when there are none.
+    pub fn legacy(&self) -> &Legacy {
+        self.legacy.as_ref().unwrap_or(&NO_LEGACY)
     }
 
-    pub fn save(&self) {
-        let path = config_path();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
-        }
+    pub fn legacy_mut(&mut self) -> &mut Legacy {
+        self.legacy.get_or_insert_with(Legacy::default)
     }
 
-    pub fn export(&self, path: &str) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        if let Some(dir) = std::path::Path::new(path).parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        std::fs::write(path, json).map_err(|e| e.to_string())
-    }
-
-    pub fn import(path: &str) -> Result<Settings, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        serde_json::from_str(&text).map_err(|e| e.to_string())
+    pub fn scan_key(&self) -> &'static str {
+        SCAN_KEYS[self.scan_level.min(SCAN_KEYS.len() - 1)]
     }
 
     #[cfg(test)]
     pub fn uninstall_all(&mut self) {
         self.remove_windivert = true;
         self.remove_files = true;
-    }
-
-    pub fn scan_key(&self) -> &'static str {
-        SCAN_LEVELS[self.scan_level.min(SCAN_LEVELS.len() - 1)].0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn export_import_roundtrip() {
-        let mut s = Settings::default();
-        s.tls_strategy = "--x".into();
-        s.tls_extra.push(Extra { args: "--a".into(), hosts: "x.com".into() });
-        let path = std::env::temp_dir().join("z2e-test-config.json");
-        let path = path.to_string_lossy().into_owned();
-        s.export(&path).unwrap();
-        let back = Settings::import(&path).unwrap();
-        assert_eq!(back.tls_strategy, "--x");
-        assert_eq!(back.tls_extra.len(), 1);
-        assert!(Settings::import("/nonexistent/zzz.json").is_err());
     }
 }
