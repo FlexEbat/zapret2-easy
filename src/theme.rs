@@ -140,26 +140,26 @@ pub fn apply(ctx: &egui::Context, light: bool) {
     ctx.set_style(style);
 }
 
-/// WCAG contrast ratio of two opaque colors.
-pub fn contrast(a: Color32, b: Color32) -> f64 {
-    fn lin(c: u8) -> f64 {
-        let c = f64::from(c) / 255.0;
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    }
-    fn lum(c: Color32) -> f64 {
-        0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
-    }
-    let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
-    (hi + 0.05) / (lo + 0.05)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG contrast ratio of two opaque colors.
+    pub fn contrast(a: Color32, b: Color32) -> f64 {
+        fn lin(c: u8) -> f64 {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn lum(c: Color32) -> f64 {
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        }
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
 
     #[test]
     fn s0a_12_text_pairs_reach_4_5_to_1_in_both_themes() {
