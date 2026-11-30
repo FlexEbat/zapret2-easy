@@ -1,125 +1,151 @@
 //! Short plain-language notes on strategy parameters.
 
 fn base(name: &str, en: bool) -> String {
-    let (ru, e): (&str, &str) = match name {
-        "fake" => (
+    let text: &str = match name {
+        "fake" => crate::i18n::tr(
+            en,
             "Отправляет поддельный пакет перед настоящим, DPI разбирает подделку и сбивается",
             "Sends a decoy packet before the real one so DPI gets misled",
         ),
-        "multisplit" => (
+        "multisplit" => crate::i18n::tr(
+            en,
             "Режет запрос на несколько TCP-сегментов",
             "Splits the request into several TCP segments",
         ),
-        "multidisorder" => (
+        "multidisorder" => crate::i18n::tr(
+            en,
             "Режет запрос на сегменты и отправляет их в обратном порядке",
             "Splits the request into segments and sends them in reverse order",
         ),
-        "fakedsplit" => (
+        "fakedsplit" => crate::i18n::tr(
+            en,
             "Режет запрос и вставляет поддельные части между настоящими",
             "Splits the request and inserts fake parts between the real ones",
         ),
-        "fakeddisorder" => (
+        "fakeddisorder" => crate::i18n::tr(
+            en,
             "То же, но сегменты уходят в обратном порядке",
             "Same, but segments are sent in reverse order",
         ),
-        "hostfakesplit" => (
+        "hostfakesplit" => crate::i18n::tr(
+            en,
             "Подставляет поддельное имя хоста и режет запрос по нему",
             "Inserts a fake host name and splits the request around it",
         ),
-        "syndata" => ("Кладёт данные в SYN-пакет", "Puts data into the SYN packet"),
-        "oob" => (
+        "syndata" => crate::i18n::tr(
+            en,
+            "Кладёт данные в SYN-пакет",
+            "Puts data into the SYN packet",
+        ),
+        "oob" => crate::i18n::tr(
+            en,
             "Отправляет байт внеполосных (urgent) данных",
             "Sends an out-of-band (urgent) byte",
         ),
-        "tcpseg" => (
+        "tcpseg" => crate::i18n::tr(
+            en,
             "Отправляет заданный фрагмент TCP-потока",
             "Sends a chosen fragment of the TCP stream",
         ),
-        "udplen" => ("Меняет длину UDP-пакета", "Changes the UDP packet length"),
-        "ipfrag2" => ("Фрагментирует IP-пакет", "Fragments the IP packet"),
-        "wssize" => ("Меняет размер TCP-окна", "Changes the TCP window size"),
-        "http_hostcase" => (
+        "udplen" => crate::i18n::tr(
+            en,
+            "Меняет длину UDP-пакета",
+            "Changes the UDP packet length",
+        ),
+        "ipfrag2" => crate::i18n::tr(en, "Фрагментирует IP-пакет", "Fragments the IP packet"),
+        "wssize" => crate::i18n::tr(en, "Меняет размер TCP-окна", "Changes the TCP window size"),
+        "http_hostcase" => crate::i18n::tr(
+            en,
             "Меняет регистр заголовка Host",
             "Changes the case of the Host header",
         ),
-        "http_domcase" => (
+        "http_domcase" => crate::i18n::tr(
+            en,
             "Меняет регистр домена в заголовке Host",
             "Changes the case of the domain in Host",
         ),
-        "http_methodeol" => (
+        "http_methodeol" => crate::i18n::tr(
+            en,
             "Добавляет перевод строки перед методом HTTP",
             "Adds a line break before the HTTP method",
         ),
-        "http_unixeol" => ("Использует LF вместо CRLF", "Uses LF instead of CRLF"),
-        _ => {
-            return if en {
-                format!("Technique \"{name}\"")
-            } else {
-                format!("Приём «{name}»")
-            }
+        "http_unixeol" => {
+            crate::i18n::tr(en, "Использует LF вместо CRLF", "Uses LF instead of CRLF")
         }
+        _ => return format!("{} \"{name}\"", crate::i18n::tr(en, "Приём", "Technique")),
     };
-    if en {
-        e.into()
-    } else {
-        ru.into()
-    }
+    text.into()
 }
 
 fn param(p: &str, en: bool) -> Option<String> {
     let (k, v) = p.split_once('=').unwrap_or((p, ""));
-    let s = match (k, en) {
-        ("tcp_md5", false) => "заведомо неверная MD5-опция: сервер отбросит подделку".to_string(),
-        ("tcp_md5", true) => {
-            "deliberately wrong MD5 option: the server drops the decoy".to_string()
+    let s = match k {
+        "tcp_md5" => crate::i18n::tr(
+            en,
+            "заведомо неверная MD5-опция: сервер отбросит подделку",
+            "deliberately wrong MD5 option: the server drops the decoy",
+        )
+        .to_string(),
+        "badsum" => crate::i18n::tr(en, "неверная контрольная сумма", "bad checksum").to_string(),
+        "badseq" => {
+            crate::i18n::tr(en, "неверный порядковый номер", "bad sequence number").to_string()
         }
-        ("badsum", false) => "неверная контрольная сумма".to_string(),
-        ("badsum", true) => "bad checksum".to_string(),
-        ("badseq", false) => "неверный порядковый номер".to_string(),
-        ("badseq", true) => "bad sequence number".to_string(),
-        ("ip_ttl", false) => format!("TTL {v}: пакет не дойдёт до сервера"),
-        ("ip_ttl", true) => format!("TTL {v}: packet will not reach the server"),
-        ("ip_autottl", false) => "TTL подбирается автоматически".to_string(),
-        ("ip_autottl", true) => "TTL is chosen automatically".to_string(),
-        ("repeats", false) => format!("повторов: {v}"),
-        ("repeats", true) => format!("repeats: {v}"),
-        ("pos", false) => format!("позиции разреза: {v}"),
-        ("pos", true) => format!("split positions: {v}"),
-        ("tcp_seq", false) => format!("сдвиг seq: {v}"),
-        ("tcp_seq", true) => format!("seq offset: {v}"),
-        ("seqovl", false) => format!("перекрытие: {v} байт"),
-        ("seqovl", true) => format!("overlap: {v} bytes"),
-        ("blob", false) => format!("содержимое: {v}"),
-        ("blob", true) => format!("payload: {v}"),
+        "ip_ttl" => format!(
+            "TTL {v}: {}",
+            crate::i18n::tr(
+                en,
+                "пакет не дойдёт до сервера",
+                "packet will not reach the server"
+            )
+        ),
+        "ip_autottl" => crate::i18n::tr(
+            en,
+            "TTL подбирается автоматически",
+            "TTL is chosen automatically",
+        )
+        .to_string(),
+        "repeats" => format!("{} {v}", crate::i18n::tr(en, "повторов:", "repeats:")),
+        "pos" => format!(
+            "{} {v}",
+            crate::i18n::tr(en, "позиции разреза:", "split positions:")
+        ),
+        "tcp_seq" => format!("{} {v}", crate::i18n::tr(en, "сдвиг seq:", "seq offset:")),
+        "seqovl" => format!(
+            "{} {v} {}",
+            crate::i18n::tr(en, "перекрытие:", "overlap:"),
+            crate::i18n::tr(en, "байт", "bytes")
+        ),
+        "blob" => format!("{} {v}", crate::i18n::tr(en, "содержимое:", "payload:")),
         _ => return None,
     };
     Some(s)
 }
 
 fn payload(v: &str, en: bool) -> String {
-    let (ru, e) = match v {
-        "tls_client_hello" => (
+    let text: &str = match v {
+        "tls_client_hello" => crate::i18n::tr(
+            en,
             "Применяется к первому пакету TLS (ClientHello)",
             "Applies to the first TLS packet (ClientHello)",
         ),
-        "quic_initial" => (
+        "quic_initial" => crate::i18n::tr(
+            en,
             "Применяется к первому пакету QUIC (Initial)",
             "Applies to the first QUIC packet (Initial)",
         ),
-        "http_req" => ("Применяется к HTTP-запросу", "Applies to the HTTP request"),
+        "http_req" => crate::i18n::tr(
+            en,
+            "Применяется к HTTP-запросу",
+            "Applies to the HTTP request",
+        ),
         _ => {
-            return if en {
-                format!("Applies to payload: {v}")
-            } else {
-                format!("Применяется к данным: {v}")
-            }
+            return format!(
+                "{} {v}",
+                crate::i18n::tr(en, "Применяется к данным:", "Applies to payload:")
+            )
         }
     };
-    if en {
-        e.into()
-    } else {
-        ru.into()
-    }
+    text.into()
 }
 
 /// Lines that describe each technique of a strategy.

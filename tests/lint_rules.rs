@@ -82,3 +82,210 @@ fn s0a_9_source_tree_has_no_violations() {
     }
     assert!(all.is_empty(), "{all:#?}");
 }
+
+// ---------------------------------------------------------------- text rules (criterion 8)
+
+fn has_cyrillic(s: &str) -> bool {
+    s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
+}
+
+/// Finds the end of a bracketed group that starts at `open` (the bracket itself), skipping string literals.
+fn group_end(text: &str, open: usize) -> usize {
+    let bytes: Vec<char> = text.chars().collect();
+    let (op, cl) = if bytes[open] == '{' {
+        ('{', '}')
+    } else {
+        ('(', ')')
+    };
+    let (mut depth, mut i, mut in_str) = (0, open, false);
+    while i < bytes.len() {
+        let c = bytes[i];
+        if in_str {
+            if c == '\\' {
+                i += 1;
+            } else if c == '"' {
+                in_str = false;
+            }
+        } else if c == '"' {
+            in_str = true;
+        } else if c == op {
+            depth += 1;
+        } else if c == cl {
+            depth -= 1;
+            if depth == 0 {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    bytes.len() - 1
+}
+
+/// The calls that may hold Russian text: `t!(..)`, `tr(..)` and `Text { .. }`.
+fn allowed_groups(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let rest: String = chars[i..chars.len().min(i + 10)].iter().collect();
+        let boundary = i == 0 || !(chars[i - 1].is_alphanumeric() || chars[i - 1] == '_');
+        let open = if boundary && rest.starts_with("t!(") {
+            Some(i + 2)
+        } else if rest.starts_with("tr(")
+            && (i == 0 || !chars[i - 1].is_alphanumeric() && chars[i - 1] != '_')
+        {
+            Some(i + 2)
+        } else if rest.starts_with("Text {") || rest.starts_with("Text{") {
+            Some(i + rest.find('{').unwrap_or(0))
+        } else {
+            None
+        };
+        match open {
+            Some(o) => {
+                let end = group_end(text, o);
+                found.push((i, end));
+                i = end + 1;
+            }
+            None => i += 1,
+        }
+    }
+    found
+}
+
+fn text_outside_allowed_forms(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let groups = allowed_groups(text);
+    let mut outside = String::new();
+    let mut at = 0;
+    for (s, e) in groups {
+        outside.extend(&chars[at..s]);
+        at = e + 1;
+    }
+    outside.extend(&chars[at..]);
+    outside
+        .lines()
+        .filter(|l| has_cyrillic(l))
+        .map(|l| l.trim().to_string())
+        .collect()
+}
+
+fn string_literals(group: &str) -> Vec<String> {
+    let (mut out, mut cur, mut in_str, mut esc) = (Vec::new(), String::new(), false, false);
+    for c in group.chars() {
+        if in_str {
+            if esc {
+                cur.push(c);
+                esc = false;
+            } else if c == '\\' {
+                esc = true;
+                cur.push(c);
+            } else if c == '"' {
+                in_str = false;
+                out.push(std::mem::take(&mut cur));
+            } else {
+                cur.push(c);
+            }
+        } else if c == '"' {
+            in_str = true;
+        }
+    }
+    out
+}
+
+fn placeholders(s: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = s;
+    while let Some(i) = rest.find('{') {
+        if let Some(j) = rest[i..].find('}') {
+            found.push(rest[i..i + j + 1].to_string());
+            rest = &rest[i + j + 1..];
+        } else {
+            break;
+        }
+    }
+    found.sort();
+    found
+}
+
+/// Pairs (ru, en) found in the allowed calls of one file. Calls with a different shape are skipped.
+fn pairs(text: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = text.chars().collect();
+    allowed_groups(text)
+        .into_iter()
+        .filter_map(|(s, e)| {
+            let group: String = chars[s..=e].iter().collect();
+            let lits = string_literals(&group);
+            let is_text = group.starts_with("Text");
+            match lits.len() {
+                2 if is_text || group.starts_with("t!(") || group.starts_with("i18n::tr(") => {
+                    if group.contains("ru:") || !is_text {
+                        Some((lits[0].clone(), lits[1].clone()))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn s0a_8_scan_flags_russian_outside_the_allowed_forms() {
+    assert!(!text_outside_allowed_forms("let a = \"Привет\";").is_empty());
+    assert!(!text_outside_allowed_forms("// Привет").is_empty());
+    assert!(text_outside_allowed_forms("let a = t!(s, \"Привет\", \"Hi\");").is_empty());
+    assert!(text_outside_allowed_forms("let a = i18n::tr(en, \"Привет\", \"Hi\");").is_empty());
+    assert!(text_outside_allowed_forms("Text { ru: \"Привет\", en: \"Hi\" }").is_empty());
+    assert!(text_outside_allowed_forms("t!(s, \"a (b\", \"c\") + \"Привет\"").len() == 1);
+}
+
+#[test]
+fn s0a_8_source_tree_has_no_russian_outside_text_and_t() {
+    let mut files = Vec::new();
+    rust_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut bad = Vec::new();
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        for line in text_outside_allowed_forms(&std::fs::read_to_string(&f).unwrap()) {
+            bad.push(format!("{name}: {line}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn s0a_8_every_pair_is_filled_and_keeps_its_placeholders() {
+    let mut files = Vec::new();
+    rust_files(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut files,
+    );
+    let mut count = 0;
+    let mut bad = Vec::new();
+    for f in files {
+        let name = f.file_name().unwrap().to_string_lossy().into_owned();
+        for (ru, en) in pairs(&std::fs::read_to_string(&f).unwrap()) {
+            count += 1;
+            if ru.trim().is_empty() || en.trim().is_empty() {
+                bad.push(format!("{name}: empty side in {ru:?} / {en:?}"));
+            }
+            if placeholders(&ru) != placeholders(&en) {
+                bad.push(format!("{name}: placeholders differ in {ru:?} / {en:?}"));
+            }
+        }
+    }
+    assert!(count > 100, "the scan found only {count} pairs");
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn s0a_8_pair_check_catches_a_missing_side_and_a_lost_placeholder() {
+    let found = pairs("t!(s, \"\", \"Hi {n}\") ");
+    assert_eq!(found, vec![(String::new(), "Hi {n}".to_string())]);
+    assert_ne!(placeholders("Привет {n}"), placeholders("Hi"));
+    assert_eq!(placeholders("{b} {a}"), placeholders("{a} {b}"));
+}

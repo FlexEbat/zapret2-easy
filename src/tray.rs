@@ -23,33 +23,21 @@ impl Tray {
         use tray_icon::{Icon, TrayIconBuilder};
 
         let show = MenuItem::new(
-            if en {
-                "Show window"
-            } else {
-                "Показать окно"
-            },
+            crate::i18n::tr(en, "Показать окно", "Show window"),
             true,
             None,
         );
         let start = MenuItem::new(
-            if en {
-                "Start service"
-            } else {
-                "Запустить службу"
-            },
+            crate::i18n::tr(en, "Запустить службу", "Start service"),
             true,
             None,
         );
         let stop = MenuItem::new(
-            if en {
-                "Stop service"
-            } else {
-                "Остановить службу"
-            },
+            crate::i18n::tr(en, "Остановить службу", "Stop service"),
             true,
             None,
         );
-        let quit = MenuItem::new(if en { "Quit" } else { "Выход" }, true, None);
+        let quit = MenuItem::new(crate::i18n::tr(en, "Выход", "Quit"), true, None);
         let menu = Menu::new();
         for item in [&show, &start, &stop, &quit] {
             menu.append(item).ok()?;

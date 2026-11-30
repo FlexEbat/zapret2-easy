@@ -280,14 +280,14 @@ impl App {
                     let low = line.to_lowercase();
                     let kind = if line.starts_with("!!!!!")
                         || low.starts_with("  ok")
-                        || low.starts_with("готово")
+                        || low.starts_with(i18n::tr(self.s.en, "готово", "done"))
                         || low.starts_with("done")
                     {
                         Kind::Ok
                     } else if low.contains("error")
                         || low.contains("exception")
-                        || low.contains("ошибк")
-                        || low.contains("не удалось")
+                        || low.contains(i18n::tr(self.s.en, "ошибк", "error"))
+                        || low.contains(i18n::tr(self.s.en, "не удалось", "error"))
                         || low.contains("throw")
                     {
                         Kind::Err

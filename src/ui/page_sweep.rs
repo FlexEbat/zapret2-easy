@@ -55,18 +55,18 @@ impl App {
             h2(ui, t!(self.s, "Подбор", "Sweep"));
             ui.horizontal(|ui| {
                 field_label(ui, t!(self.s, "Глубина", "Depth"));
-                let names_ru = ["Очень быстро", "Быстро", "Стандартно", "Полностью"];
-                let names_en = ["Very quick", "Quick", "Standard", "Full"];
+                let names = [
+                    t!(self.s, "Очень быстро", "Very quick"),
+                    t!(self.s, "Быстро", "Quick"),
+                    t!(self.s, "Стандартно", "Standard"),
+                    t!(self.s, "Полностью", "Full"),
+                ];
                 let cur = self.s.scan_level.min(3);
                 egui::ComboBox::from_id_source("scan")
-                    .selected_text(if en { names_en[cur] } else { names_ru[cur] })
+                    .selected_text(names[cur])
                     .show_ui(ui, |ui| {
-                        for i in 0..4 {
-                            ui.selectable_value(
-                                &mut self.s.scan_level,
-                                i,
-                                if en { names_en[i] } else { names_ru[i] },
-                            );
+                        for (i, name) in names.iter().enumerate() {
+                            ui.selectable_value(&mut self.s.scan_level, i, *name);
                         }
                     });
                 let count = sweep::tls_candidates(cur).len();

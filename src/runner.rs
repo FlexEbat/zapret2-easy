@@ -29,27 +29,28 @@ pub enum Task {
 
 impl Task {
     pub fn title(&self, en: bool) -> &'static str {
-        let (ru, e) = match self {
-            Task::Download => ("Загрузка комплекта", "Downloading the bundle"),
-            Task::Sweep => ("Подбор стратегий", "Strategy sweep"),
-            Task::ConfCheck => ("Проверка конфигурации", "Config check"),
-            Task::Trial => ("Пробный запуск", "Trial run"),
-            Task::ServiceInstall => ("Установка службы", "Installing the service"),
-            Task::ServiceCtl => ("Управление службой", "Service control"),
-            Task::Update => ("Обновление", "Update"),
-            Task::Uninstall => ("Удаление", "Uninstall"),
-            Task::Probe => ("Проверка состояния", "Status check"),
-            Task::SiteCheck => ("Проверка сайтов", "Site check"),
-            Task::SelfCheck => ("Поиск обновлений программы", "Checking for app updates"),
-            Task::SelfUpdate => ("Обновление программы", "Updating the app"),
-            Task::Diagnostics => ("Сбор диагностики", "Collecting diagnostics"),
-            Task::ImportUrl => ("Загрузка списка доменов", "Downloading the domain list"),
-            Task::Ssh => ("Команда по SSH", "SSH command"),
-        };
-        if en {
-            e
-        } else {
-            ru
+        match self {
+            Task::Download => crate::i18n::tr(en, "Загрузка комплекта", "Downloading the bundle"),
+            Task::Sweep => crate::i18n::tr(en, "Подбор стратегий", "Strategy sweep"),
+            Task::ConfCheck => crate::i18n::tr(en, "Проверка конфигурации", "Config check"),
+            Task::Trial => crate::i18n::tr(en, "Пробный запуск", "Trial run"),
+            Task::ServiceInstall => {
+                crate::i18n::tr(en, "Установка службы", "Installing the service")
+            }
+            Task::ServiceCtl => crate::i18n::tr(en, "Управление службой", "Service control"),
+            Task::Update => crate::i18n::tr(en, "Обновление", "Update"),
+            Task::Uninstall => crate::i18n::tr(en, "Удаление", "Uninstall"),
+            Task::Probe => crate::i18n::tr(en, "Проверка состояния", "Status check"),
+            Task::SiteCheck => crate::i18n::tr(en, "Проверка сайтов", "Site check"),
+            Task::SelfCheck => {
+                crate::i18n::tr(en, "Поиск обновлений программы", "Checking for app updates")
+            }
+            Task::SelfUpdate => crate::i18n::tr(en, "Обновление программы", "Updating the app"),
+            Task::Diagnostics => crate::i18n::tr(en, "Сбор диагностики", "Collecting diagnostics"),
+            Task::ImportUrl => {
+                crate::i18n::tr(en, "Загрузка списка доменов", "Downloading the domain list")
+            }
+            Task::Ssh => crate::i18n::tr(en, "Команда по SSH", "SSH command"),
         }
     }
 }
@@ -87,7 +88,7 @@ impl Runner {
         if let Err(e) = std::fs::write(&path, data) {
             let _ = self
                 .tx
-                .send(Msg::Line(task, format!("Не удалось записать скрипт: {e}")));
+                .send(Msg::Line(task, format!("Could not write the script: {e}")));
             let _ = self.tx.send(Msg::Done(task, false));
             return;
         }
@@ -167,10 +168,9 @@ impl Runner {
         let mut child: Child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let _ = self.tx.send(Msg::Line(
-                    task,
-                    format!("Не удалось запустить процесс: {e}"),
-                ));
+                let _ = self
+                    .tx
+                    .send(Msg::Line(task, format!("Could not start the process: {e}")));
                 let _ = self.tx.send(Msg::Done(task, false));
                 return;
             }

@@ -114,7 +114,11 @@ pub(crate) fn code_block(ui: &mut Ui, title: &str, text: &str, run_label: Option
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).color(p.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if small_btn(ui, "Copy / Копировать", true) {
+            if small_btn(
+                ui,
+                &format!("Copy / {}", crate::i18n::tr(false, "Копировать", "Copy")),
+                true,
+            ) {
                 ui.output_mut(|o| o.copied_text = text.to_string());
             }
             if let Some(l) = run_label {

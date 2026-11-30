@@ -42,17 +42,16 @@ pub(crate) const PAGES: [Page; 10] = [
 ];
 
 pub(crate) fn page_name(p: Page, en: bool) -> &'static str {
-    let (ru, e) = match p {
-        Page::Overview => ("Обзор", "Overview"),
-        Page::Download => ("Загрузка", "Download"),
-        Page::Strategy => ("Подбор стратегий", "Strategy sweep"),
-        Page::Launch => ("Конфигурация", "Configuration"),
-        Page::Check => ("Проверка сайтов", "Site check"),
-        Page::Autostart => ("Автозапуск", "Autostart"),
-        Page::Update => ("Обновление", "Update"),
-        Page::Remove => ("Удаление", "Uninstall"),
-        Page::OpenWrt => ("Роутер OpenWrt", "OpenWrt router"),
-        Page::Settings => ("Настройки", "Settings"),
-    };
-    i18n::tr(en, ru, e)
+    match p {
+        Page::Overview => i18n::tr(en, "Обзор", "Overview"),
+        Page::Download => i18n::tr(en, "Загрузка", "Download"),
+        Page::Strategy => i18n::tr(en, "Подбор стратегий", "Strategy sweep"),
+        Page::Launch => i18n::tr(en, "Конфигурация", "Configuration"),
+        Page::Check => i18n::tr(en, "Проверка сайтов", "Site check"),
+        Page::Autostart => i18n::tr(en, "Автозапуск", "Autostart"),
+        Page::Update => i18n::tr(en, "Обновление", "Update"),
+        Page::Remove => i18n::tr(en, "Удаление", "Uninstall"),
+        Page::OpenWrt => i18n::tr(en, "Роутер OpenWrt", "OpenWrt router"),
+        Page::Settings => i18n::tr(en, "Настройки", "Settings"),
+    }
 }

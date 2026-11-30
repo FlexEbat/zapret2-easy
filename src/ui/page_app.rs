@@ -20,7 +20,11 @@ impl App {
             h2(ui, t!(self.s, "Внешний вид", "Appearance"));
             ui.horizontal(|ui| {
                 field_label(ui, t!(self.s, "Язык", "Language"));
-                ui.selectable_value(&mut self.s.en, false, "Русский");
+                ui.selectable_value(
+                    &mut self.s.en,
+                    false,
+                    crate::i18n::tr(false, "Русский", "Russian"),
+                );
                 ui.selectable_value(&mut self.s.en, true, "English");
                 ui.add_space(24.0);
                 field_label(ui, t!(self.s, "Тема", "Theme"));
