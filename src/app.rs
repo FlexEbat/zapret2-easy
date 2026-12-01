@@ -600,11 +600,7 @@ impl App {
                 self.s.tray = false;
                 self.push(
                     Kind::Err,
-                    t!(
-                        self.s,
-                        "Значок в трее доступен только в Windows-сборке",
-                        "The tray icon is only available in the Windows build"
-                    ),
+                    crate::tray::failure_text(crate::tray::SUPPORTED, self.s.en).to_string(),
                 );
             }
         } else {
@@ -634,7 +630,11 @@ impl eframe::App for App {
                 }
             }
         }
-        if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.tray.is_some() {
+        let close = ctx.input(|i| i.viewport().close_requested());
+        if close
+            && crate::tray::close_action(self.tray.is_some(), self.quit)
+                == crate::tray::CloseAction::HideToTray
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
