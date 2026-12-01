@@ -1,10 +1,9 @@
 name: build
 
+# Release build only. The checks run in ci.yml; slice R rewrites this file into the release job.
 on:
   push:
-    branches: [main, master]
     tags: ['v*']
-  pull_request:
 
 permissions:
   contents: write

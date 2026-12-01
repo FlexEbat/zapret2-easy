@@ -1,0 +1,13 @@
+# Mutation testing covers the pure modules of section 9. The 80% threshold is checked by the
+# `mutation` job of .github/workflows/ci.yml, because cargo-mutants has no threshold option.
+examine_globs = [
+  "src/model/validate.rs",
+  "src/model/grammar.rs",
+  "src/model/compile_*.rs",
+  "src/model/import.rs",
+  "src/model/describe.rs",
+  "src/model/storage.rs",
+  "src/domains.rs",
+  "src/explain.rs",
+]
+additional_cargo_test_args = ["--all-features", "--bins"]

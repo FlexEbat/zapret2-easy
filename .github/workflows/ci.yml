@@ -1,0 +1,165 @@
+name: ci
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "17 4 * * 1"
+
+# The token reads only. The release workflow is the one place with write rights.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # The zapret2 version the catalog was written against (ZAPRET2_PINNED in tech.md).
+  ZAPRET2_PINNED: v1.0.7
+
+jobs:
+  gate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: just,cargo-llvm-cov
+      - name: Gate
+        shell: pwsh
+        run: just gate
+
+  e2e:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: just
+      - name: Build and run the end-to-end scenarios
+        shell: pwsh
+        run: just build e2e
+      - name: Keep the report of a failed run
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: e2e-report
+          path: target/release/e2e*.log
+          if-no-files-found: ignore
+
+  scripts:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Export every generated PowerShell script in both languages
+        shell: pwsh
+        run: cargo test --all-features --locked s0b_9
+      - name: Parse the scripts with the PowerShell parser
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem target/ps-scripts -Filter *.ps1
+          if ($files.Count -eq 0) { throw 'No scripts were exported' }
+          $failed = 0
+          foreach ($f in $files) {
+            $tokens = $null
+            $errors = $null
+            $text = Get-Content -Raw -Encoding UTF8 $f.FullName
+            [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$tokens, [ref]$errors)
+            foreach ($e in $errors) {
+              $failed++
+              Write-Host "$($f.Name):$($e.Extent.StartLineNumber): $($e.Message)"
+            }
+          }
+          Write-Host "Parsed $($files.Count) scripts, $failed syntax errors"
+          if ($failed -gt 0) { exit 1 }
+
+  dryrun:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Run the pinned engine on every golden file
+        shell: pwsh
+        run: |
+          $golden = Get-ChildItem tests/fixtures/golden -Filter *.conf -ErrorAction SilentlyContinue
+          if (-not $golden) {
+            Write-Host 'No golden files yet: they arrive with slice 7. Nothing to check.'
+            exit 0
+          }
+          $tag = $env:ZAPRET2_PINNED
+          $base = "https://github.com/bol-van/zapret2/releases/download/$tag"
+          Invoke-WebRequest "$base/zapret2-$tag.zip" -OutFile engine.zip
+          Invoke-WebRequest "$base/sha256sum.txt" -OutFile sha256sum.txt
+          $line = Select-String -Path sha256sum.txt -Pattern "zapret2-$tag.zip" | Select-Object -First 1
+          if (-not $line) { throw 'The archive is not listed in sha256sum.txt' }
+          $want = ($line.Line -split '\s+')[0].ToLower()
+          $got = (Get-FileHash engine.zip -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "Hash mismatch: $want and $got" }
+          Expand-Archive engine.zip -DestinationPath engine
+          $exe = Get-ChildItem engine -Recurse -Filter winws2.exe | Where-Object { $_.FullName -match 'windows-x86_64' } | Select-Object -First 1
+          if (-not $exe) { throw 'winws2.exe is not in the archive' }
+          foreach ($g in $golden) {
+            & $exe.FullName --dry-run "@$($g.FullName)"
+            if ($LASTEXITCODE -ne 0) { throw "The engine rejected $($g.Name)" }
+          }
+
+  audit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: just,cargo-audit,cargo-deny
+      - name: Audit dependencies
+        shell: pwsh
+        run: just audit
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: just,gitleaks
+      - name: Search history for secrets
+        run: just secrets
+
+  mutation:
+    if: github.event_name == 'pull_request'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-mutants
+      - name: Mutate the pure modules
+        shell: pwsh
+        run: cargo mutants --no-shuffle
+        continue-on-error: true
+      - name: Check the 80 percent threshold
+        shell: pwsh
+        run: |
+          $out = Get-Content mutants.out/outcomes.json -Raw | ConvertFrom-Json
+          $caught = [int]$out.caught
+          $missed = [int]$out.missed
+          $total = $caught + $missed
+          if ($total -eq 0) { throw 'No mutants were tested' }
+          $score = [math]::Round(100 * $caught / $total, 1)
+          Write-Host "Caught $caught of $total mutants: $score percent"
+          if ($score -lt 80) { exit 1 }

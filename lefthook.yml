@@ -1,0 +1,20 @@
+# Git hooks of section 10. They give fast feedback; CI is the mandatory barrier.
+pre-commit:
+  parallel: false
+  commands:
+    fmt:
+      glob: "*.rs"
+      run: just fmt
+    lint:
+      glob: "*.rs"
+      run: just lint
+
+commit-msg:
+  commands:
+    format:
+      run: just commit {1}
+
+pre-push:
+  commands:
+    gate:
+      run: just gate
