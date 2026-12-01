@@ -4,12 +4,12 @@ use super::Text;
 
 pub const SCRIPT: &[Text] = &[
     Text {
-        ru: "Нужна 64-разрядная Windows 10/11",
-        en: "A 64-bit Windows 10/11",
+        ru: "Нужна 64-разрядная Windows 10 или 11. Ничего не установлено",
+        en: "zapret2 needs a 64-bit Windows 10 or 11. Nothing was installed",
     },
     Text {
-        ru: "Не удалось определить версию zapret2",
-        en: "Could not determine the zapret2 version",
+        ru: "Не удалось определить последнюю версию zapret2. Ничего не установлено",
+        en: "Could not determine the latest zapret2 version. Nothing was installed",
     },
     Text {
         ru: "Загрузка zapret2 $tag",

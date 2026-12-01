@@ -1,6 +1,7 @@
 //! Command generators. Every function is pure: it takes settings and returns the script text.
 //! Instruction source: https://denpiligrim.ru/guides/zapret2 and the official bol-van repositories.
 
+use crate::model::validate::{check_install_dir, ErrorCode};
 use crate::settings::AppSettings;
 
 pub const SERVICE: &str = "winws2";
@@ -8,6 +9,11 @@ pub const SERVICE: &str = "winws2";
 /// Escapes a string for PowerShell single quotes.
 pub fn ps_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
+}
+
+/// The install folder rule of section 8, checked before a script that uses the folder is generated.
+fn checked_dir(s: &AppSettings) -> Result<(), ErrorCode> {
+    check_install_dir(&s.install_dir)
 }
 
 fn dir(s: &AppSettings) -> String {
@@ -55,41 +61,56 @@ fn script(body: &str) -> String {
 
 // ---------------------------------------------------------------- Windows
 
-const DL_BODY: &str = r#"function Get-LatestTag {
+/// One line of `sha256sum.txt`: a 64-digit hash, spaces, an optional `*`, the path with the archive folder.
+const SUM_LINE: &str = r"^([0-9a-fA-F]{64})\s+\*?(.+)$";
+/// The archive folder at the start of a path in `sha256sum.txt`.
+const SUM_PREFIX: &str = r"^[^/\\]+[/\\]";
+
+/// The files that must be in the release before anything is copied.
+const NEEDED: [&str; 6] = [
+    r"binaries\windows-x86_64\winws2.exe",
+    r"binaries\windows-x86_64\WinDivert64.sys",
+    r"binaries\windows-x86_64\WinDivert.dll",
+    r"binaries\windows-x86_64\cygwin1.dll",
+    r"lua\zapret-lib.lua",
+    r"lua\zapret-antidpi.lua",
+];
+
+/// Reads the latest tag from the GitHub API, else from the redirect of `releases/latest`.
+/// A tag that does not look like a version is dropped, so it can never reach a URL.
+const TAG_FN: &str = r#"function Get-LatestTag {
+  $tag = $null
   try {
     $r = Invoke-RestMethod -Headers @{ 'User-Agent' = 'zapret2-easy' } -Uri 'https://api.github.com/repos/bol-van/zapret2/releases/latest'
-    return $r.tag_name
-  } catch {
-    $req = [Net.HttpWebRequest]::Create('https://github.com/bol-van/zapret2/releases/latest')
-    $req.AllowAutoRedirect = $false
-    $req.UserAgent = 'zapret2-easy'
-    $resp = $req.GetResponse()
-    $loc = $resp.Headers['Location']
-    $resp.Close()
-    return ($loc -split '/')[-1]
+    $tag = $r.tag_name
+  } catch { }
+  if (-not $tag) {
+    try {
+      $req = [Net.HttpWebRequest]::Create('https://github.com/bol-van/zapret2/releases/latest')
+      $req.AllowAutoRedirect = $false
+      $req.UserAgent = 'zapret2-easy'
+      $resp = $req.GetResponse()
+      $loc = $resp.Headers['Location']
+      $resp.Close()
+      $tag = ($loc -split '/')[-1]
+    } catch { }
   }
+  if ($tag -notmatch '^v?\d[0-9A-Za-z._-]*$') { return $null }
+  return $tag
 }
-$dir = __DIR__
-if (-not [Environment]::Is64BitOperatingSystem) { throw 'A 64-bit Windows 10/11' }
 $tag = Get-LatestTag
-if (-not $tag) { throw 'Could not determine the zapret2 version' }
-Write-Host "Downloading zapret2 $tag"
-$tmp = Join-Path $env:TEMP ('zapret2-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-try {
-  $base = "https://github.com/bol-van/zapret2/releases/download/$tag"
-  $zip = Join-Path $tmp 'release.zip'
-  Invoke-WebRequest -UseBasicParsing -Uri "$base/zapret2-$tag.zip" -OutFile $zip
-  Invoke-WebRequest -UseBasicParsing -Uri "$base/sha256sum.txt" -OutFile (Join-Path $tmp 'sha256sum.txt')
-  Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
-  $src = (Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1).FullName
-  Write-Host 'Verifying checksums'
+if (-not $tag) { throw 'Could not determine the latest zapret2 version. Nothing was installed' }
+"#;
+
+/// Downloads nothing itself: compares every listed file that exists in the unpacked archive and
+/// stops when one differs or when no file could be compared. Then checks the files the engine needs.
+const VERIFY: &str = r#"  Write-Host 'Verifying checksums'
   $bad = 0
   $n = 0
   foreach ($line in Get-Content (Join-Path $tmp 'sha256sum.txt')) {
-    if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') { continue }
+    if ($line -notmatch '__SUM_LINE__') { continue }
     $hash = $Matches[1].ToLower()
-    $rel = ($Matches[2].Trim()) -replace '^[^/\\]+[/\\]', ''
+    $rel = ($Matches[2].Trim()) -replace '__SUM_PREFIX__', ''
     $p = Join-Path $src $rel
     if (Test-Path -LiteralPath $p -PathType Leaf) {
       $n++
@@ -99,10 +120,35 @@ try {
   Write-Host "Files verified: $n"
   if ($n -eq 0) { throw 'Could not verify the checksums' }
   if ($bad -gt 0) { throw "Checksums do not match: $bad" }
-  $need = @('binaries\windows-x86_64\winws2.exe', 'binaries\windows-x86_64\WinDivert64.sys', 'binaries\windows-x86_64\WinDivert.dll',
-            'binaries\windows-x86_64\cygwin1.dll', 'lua\zapret-lib.lua', 'lua\zapret-antidpi.lua')
+  $need = @(__NEEDED__)
   foreach ($f in $need) { if (-not (Test-Path (Join-Path $src $f))) { throw "Not found: $f" } }
-  New-Item -ItemType Directory -Force -Path $dir | Out-Null
+"#;
+
+fn verify_block() -> String {
+    let needed = NEEDED
+        .iter()
+        .map(|f| ps_quote(f))
+        .collect::<Vec<_>>()
+        .join(", ");
+    VERIFY
+        .replace("__SUM_LINE__", SUM_LINE)
+        .replace("__SUM_PREFIX__", SUM_PREFIX)
+        .replace("__NEEDED__", &needed)
+}
+
+const DL_BODY: &str = r#"$dir = __DIR__
+if (-not [Environment]::Is64BitOperatingSystem) { throw 'zapret2 needs a 64-bit Windows 10 or 11. Nothing was installed' }
+__TAG_FN__Write-Host "Downloading zapret2 $tag"
+$tmp = Join-Path $env:TEMP ('zapret2-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+try {
+  $base = "https://github.com/bol-van/zapret2/releases/download/$tag"
+  $zip = Join-Path $tmp 'release.zip'
+  Invoke-WebRequest -UseBasicParsing -Uri "$base/zapret2-$tag.zip" -OutFile $zip
+  Invoke-WebRequest -UseBasicParsing -Uri "$base/sha256sum.txt" -OutFile (Join-Path $tmp 'sha256sum.txt')
+  Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
+  $src = (Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1).FullName
+__VERIFY__  New-Item -ItemType Directory -Force -Path $dir | Out-Null
   Copy-Item -Path (Join-Path $src '*') -Destination $dir -Recurse -Force
   Set-Content -Path (Join-Path $dir '.version') -Value $tag -Encoding ASCII
 } finally {
@@ -111,8 +157,14 @@ try {
 Write-Host "Done. zapret2 $tag installed in $dir"
 "#;
 
-pub fn download(s: &AppSettings) -> String {
-    script(&DL_BODY.replace("__DIR__", &ps_quote(&dir(s))))
+pub fn download(s: &AppSettings) -> Result<String, ErrorCode> {
+    checked_dir(s)?;
+    Ok(script(
+        &DL_BODY
+            .replace("__TAG_FN__", TAG_FN)
+            .replace("__VERIFY__", &verify_block())
+            .replace("__DIR__", &ps_quote(&dir(s))),
+    ))
 }
 
 /// Splits an argument string into separate arguments (quotes are honoured).
@@ -366,25 +418,9 @@ pub fn service_autostart(enabled: bool) -> String {
     ))
 }
 
-const UP_BODY: &str = r#"function Get-LatestTag {
-  try {
-    $r = Invoke-RestMethod -Headers @{ 'User-Agent' = 'zapret2-easy' } -Uri 'https://api.github.com/repos/bol-van/zapret2/releases/latest'
-    return $r.tag_name
-  } catch {
-    $req = [Net.HttpWebRequest]::Create('https://github.com/bol-van/zapret2/releases/latest')
-    $req.AllowAutoRedirect = $false
-    $req.UserAgent = 'zapret2-easy'
-    $resp = $req.GetResponse()
-    $loc = $resp.Headers['Location']
-    $resp.Close()
-    return ($loc -split '/')[-1]
-  }
-}
-$dir = __DIR__
+const UP_BODY: &str = r#"$dir = __DIR__
 if (-not (Test-Path (Join-Path $dir 'binaries\windows-x86_64\winws2.exe'))) { throw 'Zapret 2 is not installed yet' }
-$tag = Get-LatestTag
-if (-not $tag) { throw 'Could not determine the zapret2 version' }
-$verFile = Join-Path $dir '.version'
+__TAG_FN__$verFile = Join-Path $dir '.version'
 $cur = if (Test-Path $verFile) { (Get-Content $verFile -Raw).Trim() } else { '' }
 if ($tag -eq $cur) {
   Write-Host "Already up to date, no update needed ($tag)"
@@ -400,26 +436,7 @@ try {
   Invoke-WebRequest -UseBasicParsing -Uri "$base/sha256sum.txt" -OutFile (Join-Path $tmp 'sha256sum.txt')
   Expand-Archive -Path $zip -DestinationPath (Join-Path $tmp 'x') -Force
   $src = (Get-ChildItem (Join-Path $tmp 'x') -Directory | Select-Object -First 1).FullName
-  Write-Host 'Verifying checksums'
-  $bad = 0
-  $n = 0
-  foreach ($line in Get-Content (Join-Path $tmp 'sha256sum.txt')) {
-    if ($line -notmatch '^([0-9a-fA-F]{64})\s+\*?(.+)$') { continue }
-    $hash = $Matches[1].ToLower()
-    $rel = ($Matches[2].Trim()) -replace '^[^/\\]+[/\\]', ''
-    $p = Join-Path $src $rel
-    if (Test-Path -LiteralPath $p -PathType Leaf) {
-      $n++
-      if ((Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() -ne $hash) { Write-Host "  mismatch  $rel"; $bad++ }
-    }
-  }
-  Write-Host "Files verified: $n"
-  if ($n -eq 0) { throw 'Could not verify the checksums' }
-  if ($bad -gt 0) { throw "Checksums do not match: $bad" }
-  $need = @('binaries\windows-x86_64\winws2.exe', 'binaries\windows-x86_64\WinDivert64.sys', 'binaries\windows-x86_64\WinDivert.dll',
-            'binaries\windows-x86_64\cygwin1.dll', 'lua\zapret-lib.lua', 'lua\zapret-antidpi.lua')
-  foreach ($f in $need) { if (-not (Test-Path (Join-Path $src $f))) { throw "Not found: $f" } }
-  $svc = Get-Service -Name 'winws2' -ErrorAction SilentlyContinue
+__VERIFY__  $svc = Get-Service -Name 'winws2' -ErrorAction SilentlyContinue
   $wasRunning = $svc -and $svc.Status -eq 'Running'
   if ($wasRunning) { Stop-Service -Name 'winws2' -Force }
   Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -439,11 +456,18 @@ try {
 }
 "#;
 
-pub fn update(s: &AppSettings) -> String {
-    script(&UP_BODY.replace("__DIR__", &ps_quote(&dir(s))))
+pub fn update(s: &AppSettings) -> Result<String, ErrorCode> {
+    checked_dir(s)?;
+    Ok(script(
+        &UP_BODY
+            .replace("__TAG_FN__", TAG_FN)
+            .replace("__VERIFY__", &verify_block())
+            .replace("__DIR__", &ps_quote(&dir(s))),
+    ))
 }
 
-pub fn uninstall(s: &AppSettings) -> String {
+pub fn uninstall(s: &AppSettings) -> Result<String, ErrorCode> {
+    checked_dir(s)?;
     let mut b = format!(
         r#"if (Get-Service -Name '{svc}' -ErrorAction SilentlyContinue) {{
   Stop-Service -Name '{svc}' -Force -ErrorAction SilentlyContinue
@@ -467,11 +491,12 @@ Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force
         ));
     }
     b.push_str("Write-Host 'Done'\n");
-    script(&b)
+    Ok(script(&b))
 }
 
-pub fn probe(s: &AppSettings) -> String {
-    script(&format!(
+pub fn probe(s: &AppSettings) -> Result<String, ErrorCode> {
+    checked_dir(s)?;
+    Ok(script(&format!(
         r#"$e = Test-Path {exe}
 $c = Test-Path {conf}
 $svc = Get-Service -Name '{svc}' -ErrorAction SilentlyContinue
@@ -484,7 +509,7 @@ Write-Output "installed=$e;conf=$c;service=$st;version=$v"
         conf = ps_quote(&conf_path(s)),
         dir = ps_quote(&dir(s)),
         svc = SERVICE,
-    ))
+    )))
 }
 
 // ---------------------------------------------------------------- newer scripts
@@ -853,12 +878,15 @@ mod tests {
         let s = st();
         let c = site_check(&["a.com".to_string(), "b'c.com".to_string()]);
         assert!(c.contains("'a.com', 'b''c.com'") && c.contains("CHECK|"));
-        assert!(download(&s).contains("sha256sum.txt") && download(&s).contains("bol-van/zapret2"));
+        let dl = download(&s).unwrap();
+        assert!(dl.contains("sha256sum.txt") && dl.contains("bol-van/zapret2"));
         assert!(
-            !download(&s).contains("zapret-win-bundle"),
+            !dl.contains("zapret-win-bundle"),
             "only the zapret2 repository is used"
         );
-        assert!(update(&s).contains(".version") && probe(&s).contains("version="));
+        assert!(
+            update(&s).unwrap().contains(".version") && probe(&s).unwrap().contains("version=")
+        );
         assert!(diagnostics(&s, "x.log").contains("DIAG|"));
         let u = self_update("https://x/y.exe", r"C:\app\z.exe", 42);
         assert!(u.contains("Wait-Process -Id 42") && u.contains("RESTART"));
@@ -892,16 +920,16 @@ pub(crate) fn powershell_scripts() -> Vec<(&'static str, String)> {
     let mut s = AppSettings::default();
     s.uninstall_all();
     vec![
-        ("download", download(&s)),
-        ("probe", probe(&s)),
+        ("download", download(&s).unwrap()),
+        ("probe", probe(&s).unwrap()),
         ("diagnostics", diagnostics(&s, "x.log")),
         ("service-install", service_install(&s)),
         ("service-start", service_start()),
         ("service-stop", service_stop()),
         ("service-autostart-on", service_autostart(true)),
         ("service-autostart-off", service_autostart(false)),
-        ("update", update(&s)),
-        ("uninstall", uninstall(&s)),
+        ("update", update(&s).unwrap()),
+        ("uninstall", uninstall(&s).unwrap()),
         (
             "site-check",
             site_check(&["example.com".to_string(), "example.org".to_string()]),
@@ -937,5 +965,556 @@ mod script_export_tests {
             }
         }
         assert!(dir.join("download.en.ps1").exists());
+    }
+}
+
+#[cfg(test)]
+mod slice1_tests {
+    use super::*;
+
+    fn settings() -> AppSettings {
+        AppSettings::default()
+    }
+
+    fn with_folder(folder: &str) -> AppSettings {
+        AppSettings {
+            install_dir: folder.into(),
+            ..AppSettings::default()
+        }
+    }
+
+    fn all_both_languages() -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for (name, script) in powershell_scripts() {
+            for (lang, en) in [("ru", false), ("en", true)] {
+                out.push((
+                    format!("{name}.{lang}"),
+                    crate::i18n::localize(en, script.clone()),
+                ));
+            }
+        }
+        out
+    }
+
+    fn slice1_scripts() -> Vec<(&'static str, String)> {
+        let s = settings();
+        let mut all = AppSettings {
+            remove_windivert: true,
+            remove_files: true,
+            ..s.clone()
+        };
+        all.install_dir = s.install_dir.clone();
+        vec![
+            ("download", download(&s).unwrap()),
+            ("update", update(&s).unwrap()),
+            ("uninstall", uninstall(&all).unwrap()),
+            ("probe", probe(&s).unwrap()),
+        ]
+    }
+
+    fn pos(text: &str, needle: &str) -> usize {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is missing"))
+    }
+
+    // ------------------------------------------------------------------ S1.1
+
+    /// `owner/repo` of every GitHub address in a text, also behind `api.github.com/repos/`.
+    fn repositories(text: &str) -> Vec<String> {
+        let mut found = Vec::new();
+        let mut rest = text;
+        while let Some(i) = rest.find("github.com/") {
+            let tail = &rest[i + "github.com/".len()..];
+            rest = tail;
+            let tail = tail.strip_prefix("repos/").unwrap_or(tail);
+            let mut parts = tail.split(['/', '\'', '"', ' ', '$']);
+            if let (Some(owner), Some(repo)) = (parts.next(), parts.next()) {
+                if !owner.is_empty() && !repo.is_empty() {
+                    found.push(format!("{owner}/{repo}"));
+                }
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn s1_1_no_slice_script_names_another_repository() {
+        for (name, script) in slice1_scripts() {
+            assert!(!script.contains("zapret-win-bundle"), "{name}");
+            for repo in repositories(&script) {
+                assert_eq!(repo, "bol-van/zapret2", "{name}");
+            }
+        }
+        assert!(repositories(&download(&settings()).unwrap())
+            .iter()
+            .any(|r| r == "bol-van/zapret2"));
+    }
+
+    #[test]
+    fn s1_1_the_repository_finder_sees_other_owners() {
+        assert_eq!(
+            repositories("https://github.com/evil/thing/releases"),
+            vec!["evil/thing"]
+        );
+        assert_eq!(
+            repositories("api.github.com/repos/a/b/x and github.com/c/d"),
+            vec!["a/b", "c/d"]
+        );
+    }
+
+    #[test]
+    fn s1_1_scripts_in_both_languages_have_no_foreign_repository() {
+        for (name, script) in all_both_languages() {
+            if name.starts_with("self-") {
+                continue; // the program's own update uses the program's repository (slice 5)
+            }
+            assert!(!script.contains("zapret-win-bundle"), "{name}");
+        }
+    }
+
+    // ------------------------------------------------------------------ S1.2
+
+    #[test]
+    fn s1_2_the_tag_comes_from_the_api_then_from_the_redirect() {
+        for script in [download(&settings()).unwrap(), update(&settings()).unwrap()] {
+            let api = pos(
+                &script,
+                "api.github.com/repos/bol-van/zapret2/releases/latest",
+            );
+            let redirect = pos(&script, "github.com/bol-van/zapret2/releases/latest')");
+            assert!(api < redirect);
+            assert!(
+                script.contains("AllowAutoRedirect = $false")
+                    && script.contains("Headers['Location']")
+            );
+        }
+    }
+
+    #[test]
+    fn s1_2_when_both_sources_fail_the_script_stops_before_any_download_or_copy() {
+        for script in [download(&settings()).unwrap(), update(&settings()).unwrap()] {
+            let stop = pos(
+                &script,
+                "Could not determine the latest zapret2 version. Nothing was installed",
+            );
+            assert!(stop < pos(&script, "Invoke-WebRequest"));
+            assert!(stop < pos(&script, "Copy-Item"));
+            assert!(script.contains("if (-not $tag) { throw"));
+        }
+    }
+
+    #[test]
+    fn s1_2_a_tag_that_does_not_look_like_a_version_is_dropped() {
+        let script = download(&settings()).unwrap();
+        assert!(script.contains(r"if ($tag -notmatch '^v?\d[0-9A-Za-z._-]*$') { return $null }"));
+    }
+
+    // ------------------------------------------------------------------ S1.3
+
+    /// Reference model of the comparison the script performs. `hash_of` gives the SHA-256 of a
+    /// file of the unpacked archive, or `None` when the archive has no such file.
+    struct Outcome {
+        compared: usize,
+        mismatched: Vec<String>,
+    }
+
+    impl Outcome {
+        fn installs(&self) -> bool {
+            self.compared > 0 && self.mismatched.is_empty()
+        }
+    }
+
+    fn parse_sum_line(line: &str) -> Option<(String, String)> {
+        let hash = line
+            .get(..64)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))?;
+        let rest = &line[64..];
+        let spaced = rest.trim_start();
+        if spaced.len() == rest.len() {
+            return None;
+        }
+        let path = spaced.strip_prefix('*').unwrap_or(spaced).trim();
+        if path.is_empty() {
+            return None;
+        }
+        let rel = match path.find(['/', '\\']) {
+            Some(i) if i > 0 => &path[i + 1..],
+            _ => path,
+        };
+        Some((hash.to_lowercase(), rel.to_string()))
+    }
+
+    fn compare_sums(sums: &str, hash_of: impl Fn(&str) -> Option<String>) -> Outcome {
+        let mut out = Outcome {
+            compared: 0,
+            mismatched: Vec::new(),
+        };
+        for line in sums.lines() {
+            let Some((hash, rel)) = parse_sum_line(line) else {
+                continue;
+            };
+            if let Some(actual) = hash_of(&rel) {
+                out.compared += 1;
+                if actual.to_lowercase() != hash {
+                    out.mismatched.push(rel);
+                }
+            }
+        }
+        out
+    }
+
+    const EMPTY_HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const HASH_A: &str = "d7b7c17965b63647d89974686696d073b6776196c79fc510568339197f62470c";
+
+    #[test]
+    fn s1_3_the_real_sha256sum_file_compares_clean_when_every_file_matches() {
+        let sums = include_str!("../tests/fixtures/sha256sum-v1.0.7.txt");
+        let expected: std::collections::HashMap<String, String> = sums
+            .lines()
+            .filter_map(parse_sum_line)
+            .map(|(h, p)| (p, h))
+            .collect();
+        assert_eq!(expected.len(), 60);
+        let out = compare_sums(sums, |rel| expected.get(rel).cloned());
+        assert_eq!(out.compared, 60);
+        assert!(out.installs());
+        assert!(expected.contains_key("binaries/windows-x86_64/winws2.exe"));
+    }
+
+    #[test]
+    fn s1_3_one_differing_file_stops_the_install() {
+        let sums = include_str!("../tests/fixtures/sha256sum-v1.0.7.txt");
+        let out = compare_sums(sums, |rel| {
+            Some(if rel.ends_with("winws2.exe") {
+                HASH_A.to_string()
+            } else {
+                "0".repeat(64)
+            })
+        });
+        assert!(!out.installs());
+        assert!(out.mismatched.iter().any(|p| p.ends_with("winws2.exe")));
+    }
+
+    #[test]
+    fn s1_3_a_star_before_the_path_is_accepted() {
+        let line = format!("{HASH_A} *zapret2-v1/lua/a.lua");
+        assert_eq!(
+            parse_sum_line(&line),
+            Some((HASH_A.to_string(), "lua/a.lua".to_string()))
+        );
+        let out = compare_sums(&line, |_| Some(HASH_A.to_string()));
+        assert!(out.installs());
+    }
+
+    #[test]
+    fn s1_3_the_archive_folder_prefix_is_removed_once() {
+        let line = format!("{HASH_A}  zapret2-v1.0.7/binaries/windows-x86_64/winws2.exe");
+        assert_eq!(
+            parse_sum_line(&line).unwrap().1,
+            "binaries/windows-x86_64/winws2.exe"
+        );
+        let backslash = format!("{HASH_A}  zapret2-v1.0.7\\lua\\a.lua");
+        assert_eq!(parse_sum_line(&backslash).unwrap().1, "lua\\a.lua");
+        let bare = format!("{HASH_A}  file.txt");
+        assert_eq!(parse_sum_line(&bare).unwrap().1, "file.txt");
+    }
+
+    #[test]
+    fn s1_3_an_empty_file_is_compared_like_any_other() {
+        let line = format!("{EMPTY_HASH}  zapret2-v1/empty.lua");
+        let ok = compare_sums(&line, |_| Some(EMPTY_HASH.to_string()));
+        assert!(ok.installs() && ok.compared == 1);
+        let bad = compare_sums(&line, |_| Some(HASH_A.to_string()));
+        assert!(!bad.installs());
+    }
+
+    #[test]
+    fn s1_3_a_listed_file_that_the_archive_lacks_is_skipped() {
+        let sums = format!("{HASH_A}  zapret2-v1/a.lua\n{EMPTY_HASH}  zapret2-v1/b.lua");
+        let out = compare_sums(&sums, |rel| {
+            (rel == "b.lua").then(|| EMPTY_HASH.to_string())
+        });
+        assert_eq!(out.compared, 1);
+        assert!(out.installs());
+    }
+
+    #[test]
+    fn s1_3_zero_compared_files_install_nothing() {
+        let sums = format!("{HASH_A}  zapret2-v1/a.lua");
+        let out = compare_sums(&sums, |_| None);
+        assert_eq!(out.compared, 0);
+        assert!(!out.installs());
+        assert!(!compare_sums("", |_| Some(HASH_A.to_string())).installs());
+    }
+
+    #[test]
+    fn s1_3_lines_that_are_not_checksums_are_ignored() {
+        for line in [
+            "",
+            "# comment",
+            "abc  file",
+            &format!("{HASH_A}file"),
+            &format!("{HASH_A}  "),
+            &format!("{}  x", "g".repeat(64)),
+        ] {
+            assert_eq!(parse_sum_line(line), None, "{line:?}");
+        }
+        assert_eq!(
+            parse_sum_line(&format!("{}  A/b", HASH_A.to_uppercase()))
+                .unwrap()
+                .0,
+            HASH_A
+        );
+    }
+
+    #[test]
+    fn s1_3_the_script_uses_the_same_patterns_and_stops_before_copying() {
+        for script in [download(&settings()).unwrap(), update(&settings()).unwrap()] {
+            assert!(script.contains(SUM_LINE) && script.contains(SUM_PREFIX));
+            assert!(script.contains("zapret2-$tag.zip") && script.contains("$base/sha256sum.txt"));
+            let zero = pos(
+                &script,
+                "if ($n -eq 0) { throw 'Could not verify the checksums' }",
+            );
+            let differ = pos(&script, "if ($bad -gt 0) { throw");
+            assert!(zero < differ);
+            assert!(differ < pos(&script, "Copy-Item -Path (Join-Path $src '*')"));
+            assert!(script.contains("Get-FileHash -LiteralPath $p -Algorithm SHA256"));
+            assert!(script.contains("Test-Path -LiteralPath $p -PathType Leaf"));
+        }
+    }
+
+    // ------------------------------------------------------------------ S1.4
+
+    #[test]
+    fn s1_4_the_six_needed_files_are_checked_before_copying() {
+        assert_eq!(NEEDED.len(), 6);
+        for script in [download(&settings()).unwrap(), update(&settings()).unwrap()] {
+            let check = pos(&script, "foreach ($f in $need)");
+            for file in NEEDED {
+                assert!(script.contains(&ps_quote(file)), "{file}");
+                assert!(pos(&script, &ps_quote(file)) < check);
+            }
+            assert!(check < pos(&script, "Copy-Item -Path (Join-Path $src '*')"));
+        }
+        for file in [
+            "winws2.exe",
+            "WinDivert64.sys",
+            "WinDivert.dll",
+            "cygwin1.dll",
+            "zapret-lib.lua",
+            "zapret-antidpi.lua",
+        ] {
+            assert!(NEEDED.iter().any(|n| n.ends_with(file)), "{file}");
+        }
+    }
+
+    // ------------------------------------------------------------------ S1.5
+
+    #[test]
+    fn s1_5_a_32_bit_windows_is_refused_before_anything_is_downloaded() {
+        let script = download(&settings()).unwrap();
+        let check = pos(
+            &script,
+            "if (-not [Environment]::Is64BitOperatingSystem) { throw",
+        );
+        assert!(script.contains("a 64-bit Windows 10 or 11. Nothing was installed"));
+        assert!(check < pos(&script, "Get-LatestTag\n"));
+        assert!(check < pos(&script, "Invoke-WebRequest"));
+    }
+
+    // ------------------------------------------------------------------ S1.6
+
+    #[test]
+    fn s1_6_both_install_and_update_write_the_tag_to_the_version_file() {
+        assert!(download(&settings())
+            .unwrap()
+            .contains("Set-Content -Path (Join-Path $dir '.version') -Value $tag -Encoding ASCII"));
+        assert!(update(&settings())
+            .unwrap()
+            .contains("Set-Content -Path $verFile -Value $tag -Encoding ASCII"));
+    }
+
+    #[test]
+    fn s1_6_probe_reports_the_four_values_and_the_parser_reads_them() {
+        let script = probe(&settings()).unwrap();
+        assert!(script.contains(r#"Write-Output "installed=$e;conf=$c;service=$st;version=$v""#));
+        let p =
+            crate::parse::parse_probe("installed=True;conf=False;service=Running;version=v1.0.7")
+                .unwrap();
+        assert_eq!(
+            p,
+            crate::parse::Probe {
+                installed: true,
+                conf: false,
+                service: "Running".into(),
+                version: "v1.0.7".into()
+            }
+        );
+        let none =
+            crate::parse::parse_probe("installed=False;conf=False;service=None;version=").unwrap();
+        assert!(!none.installed && none.service == "None" && none.version.is_empty());
+    }
+
+    #[test]
+    fn s1_6_other_output_lines_are_not_a_probe() {
+        for line in ["", "Done", "service=Running", "CHECK|a.com|1|5|200"] {
+            assert!(crate::parse::parse_probe(line).is_none(), "{line:?}");
+        }
+        assert!(
+            crate::parse::parse_probe("  installed=True;conf=True;service=Stopped;version=v2  ")
+                .unwrap()
+                .installed
+        );
+    }
+
+    // ------------------------------------------------------------------ S1.7
+
+    #[test]
+    fn s1_7_the_same_tag_changes_nothing_and_says_so() {
+        let script = update(&settings()).unwrap();
+        let same = pos(&script, "if ($tag -eq $cur) {");
+        assert!(script.contains("Already up to date, no update needed"));
+        assert!(script[same..].contains("return"));
+        assert!(same < pos(&script, "Invoke-WebRequest"));
+        assert!(same < pos(&script, "Stop-Service"));
+    }
+
+    #[test]
+    fn s1_7_a_new_tag_stops_the_service_backs_up_three_folders_then_copies() {
+        let script = update(&settings()).unwrap();
+        let stop = pos(&script, "if ($wasRunning) { Stop-Service");
+        let backup = pos(&script, "'backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss')");
+        let copy = pos(
+            &script,
+            "Copy-Item -Path (Join-Path $src '*') -Destination $dir -Recurse -Force",
+        );
+        let version = pos(&script, "Set-Content -Path $verFile");
+        let restart = pos(&script, "if ($wasRunning) { Start-Service");
+        assert!(stop < backup && backup < copy && copy < version && version < restart);
+        assert!(script.contains(r"@('binaries\windows-x86_64', 'lua', 'files')"));
+        assert!(script.contains("$wasRunning = $svc -and $svc.Status -eq 'Running'"));
+    }
+
+    #[test]
+    fn s1_7_the_user_configuration_and_lists_are_never_removed_or_overwritten() {
+        let script = update(&settings()).unwrap();
+        assert!(
+            !script.contains("guide.conf")
+                || script.contains("guide.conf and the domain list were kept")
+        );
+        assert!(!script.contains("Remove-Item -Path $dir") && !script.contains("Remove-Item $dir"));
+        assert!(script.contains("Remove-Item $tmp -Recurse -Force"));
+    }
+
+    // ------------------------------------------------------------------ S1.8
+
+    #[test]
+    fn s1_8_uninstall_always_stops_and_deletes_the_service_and_reports_a_leftover() {
+        for s in [
+            settings(),
+            AppSettings {
+                remove_windivert: true,
+                remove_files: true,
+                ..settings()
+            },
+        ] {
+            let script = uninstall(&s).unwrap();
+            assert!(script.contains("Stop-Service -Name 'winws2' -Force"));
+            assert!(script.contains("sc.exe delete 'winws2'"));
+            assert!(script.contains("could not remove the service. Restart Windows and retry"));
+            assert!(script.contains(
+                "Get-Process winws2 -ErrorAction SilentlyContinue | Stop-Process -Force"
+            ));
+        }
+    }
+
+    #[test]
+    fn s1_8_drivers_and_the_folder_go_only_when_asked() {
+        let plain = uninstall(&settings()).unwrap();
+        assert!(!plain.contains("WinDivert") && !plain.contains("Remove-Item"));
+        let drivers = uninstall(&AppSettings {
+            remove_windivert: true,
+            ..settings()
+        })
+        .unwrap();
+        assert!(drivers.contains("'WinDivert', 'WinDivert14'") && !drivers.contains("Remove-Item"));
+        let folder = uninstall(&AppSettings {
+            remove_files: true,
+            ..settings()
+        })
+        .unwrap();
+        assert!(
+            folder.contains("Remove-Item -Path 'C:\\zapret2' -Recurse -Force")
+                && !folder.contains("WinDivert")
+        );
+    }
+
+    // ------------------------------------------------------------------ S1.9
+
+    #[test]
+    fn s1_9_the_english_version_of_every_script_has_no_russian_letters() {
+        for (name, script) in all_both_languages() {
+            let has = script
+                .chars()
+                .any(|c| ('\u{0400}'..='\u{04FF}').contains(&c));
+            if name.ends_with(".en") {
+                assert!(!has, "{name}");
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ S1.10
+
+    #[test]
+    fn s1_10_a_folder_with_a_space_generates_no_script() {
+        let s = with_folder("C:\\Program Files\\zapret2");
+        assert_eq!(download(&s).unwrap_err(), ErrorCode::ContainsSpace);
+        assert_eq!(update(&s).unwrap_err(), ErrorCode::ContainsSpace);
+        assert_eq!(uninstall(&s).unwrap_err(), ErrorCode::ContainsSpace);
+        assert_eq!(probe(&s).unwrap_err(), ErrorCode::ContainsSpace);
+    }
+
+    #[test]
+    fn s1_10_an_empty_folder_or_a_control_character_generates_no_script() {
+        assert_eq!(download(&with_folder("")).unwrap_err(), ErrorCode::Required);
+        assert_eq!(
+            probe(&with_folder("C:\\z\u{7}")).unwrap_err(),
+            ErrorCode::ControlCharacter
+        );
+        assert_eq!(
+            update(&with_folder("C:\\z\n2")).unwrap_err(),
+            ErrorCode::ControlCharacter
+        );
+    }
+
+    #[test]
+    fn s1_10_a_valid_folder_generates_every_script() {
+        for folder in ["C:\\zapret2", "D:\\tools\\z2\\", "C:\\it's"] {
+            let s = with_folder(folder);
+            assert!(
+                download(&s).is_ok()
+                    && update(&s).is_ok()
+                    && uninstall(&s).is_ok()
+                    && probe(&s).is_ok(),
+                "{folder}"
+            );
+        }
+    }
+
+    #[test]
+    fn s1_10_the_log_line_for_a_rejected_folder_is_in_both_languages() {
+        for code in [
+            ErrorCode::ContainsSpace,
+            ErrorCode::ControlCharacter,
+            ErrorCode::Required,
+        ] {
+            let (ru, en) = (
+                crate::app::folder_error(code, false),
+                crate::app::folder_error(code, true),
+            );
+            assert_ne!(ru, en);
+            assert!(en.starts_with("The install folder is not valid"));
+        }
     }
 }
