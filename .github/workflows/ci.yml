@@ -77,6 +77,19 @@ jobs:
           path: target/release/e2e*.log
           if-no-files-found: ignore
 
+  notray:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Build and test without the tray feature
+        shell: pwsh
+        run: |
+          cargo build --no-default-features --locked
+          cargo test --no-default-features --locked
+          ./target/debug/zapret2-easy.exe --version
+
   scripts:
     runs-on: windows-latest
     steps:
