@@ -121,4 +121,24 @@ mod tests {
         assert_eq!(check_text("a\tb"), Ok(()));
         assert_eq!(check_text("a b"), Err(ErrorCode::ContainsSpace));
     }
+
+    #[test]
+    fn s0a_11_validate_applies_the_shared_text_rules_and_trims() {
+        let defs = crate::catalog::sample_defs();
+        assert_eq!(
+            validate(&defs[0], "  value "),
+            Ok(Value::Text("value".into()))
+        );
+        assert_eq!(validate(&defs[0], "a b"), Err(ErrorCode::ContainsSpace));
+        assert_eq!(
+            validate(&defs[0], "a\u{1}b"),
+            Err(ErrorCode::ControlCharacter)
+        );
+    }
+
+    #[test]
+    fn s0a_7_validate_config_reports_nothing_until_slice_6() {
+        assert!(validate_config(&Config::default(), Target::Windows).is_empty());
+        assert!(validate_config(&Config::default(), Target::Router).is_empty());
+    }
 }

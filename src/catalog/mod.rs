@@ -175,68 +175,72 @@ pub fn glossary(_term: &str) -> Option<Text> {
 }
 
 #[cfg(test)]
+const BOTH: Where = Where {
+    windows: true,
+    router: true,
+};
+
+#[cfg(test)]
+pub(crate) fn def(
+    id: &'static str,
+    flag: Option<&'static str>,
+    var: Option<&'static str>,
+    level: Level,
+    title: Text,
+) -> Def {
+    Def {
+        id,
+        flag,
+        var,
+        scope: Scope::Global,
+        group: Group::Process,
+        kind: Kind::Flag,
+        default: None,
+        level,
+        risk: Risk::Safe,
+        on: BOTH,
+        title,
+        plain: Text {
+            ru: "Пояснение.",
+            en: "A note.",
+        },
+        synonyms: &["dbg"],
+        requires: &[],
+        conflicts: &[],
+        manual: "",
+    }
+}
+
+#[cfg(test)]
+/// Two rows for tests of the catalog API and of validation.
+pub(crate) fn sample_defs() -> Vec<Def> {
+    vec![
+        def(
+            "g.debug",
+            Some("--debug"),
+            None,
+            Level::Basic,
+            Text {
+                ru: "Отладка",
+                en: "Debug log",
+            },
+        ),
+        def(
+            "o.mode",
+            None,
+            Some("MODE"),
+            Level::Expert,
+            Text {
+                ru: "Режим",
+                en: "Mode",
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    const BOTH: Where = Where {
-        windows: true,
-        router: true,
-    };
-
-    fn def(
-        id: &'static str,
-        flag: Option<&'static str>,
-        var: Option<&'static str>,
-        level: Level,
-        title: Text,
-    ) -> Def {
-        Def {
-            id,
-            flag,
-            var,
-            scope: Scope::Global,
-            group: Group::Process,
-            kind: Kind::Flag,
-            default: None,
-            level,
-            risk: Risk::Safe,
-            on: BOTH,
-            title,
-            plain: Text {
-                ru: "Пояснение.",
-                en: "A note.",
-            },
-            synonyms: &["dbg"],
-            requires: &[],
-            conflicts: &[],
-            manual: "",
-        }
-    }
-
-    fn sample() -> Vec<Def> {
-        vec![
-            def(
-                "g.debug",
-                Some("--debug"),
-                None,
-                Level::Basic,
-                Text {
-                    ru: "Отладка",
-                    en: "Debug log",
-                },
-            ),
-            def(
-                "o.mode",
-                None,
-                Some("MODE"),
-                Level::Expert,
-                Text {
-                    ru: "Режим",
-                    en: "Mode",
-                },
-            ),
-        ]
-    }
 
     #[test]
     fn s0a_7_unknown_id_flag_and_variable_give_none() {
@@ -254,7 +258,7 @@ mod tests {
 
     #[test]
     fn s0a_7_lookups_find_a_row_by_id_flag_and_variable() {
-        let defs = sample();
+        let defs = sample_defs();
         assert_eq!(get_in(&defs, "g.debug").map(|d| d.id), Some("g.debug"));
         assert_eq!(by_flag_in(&defs, "--debug").map(|d| d.id), Some("g.debug"));
         assert_eq!(by_var_in(&defs, "MODE").map(|d| d.id), Some("o.mode"));
@@ -265,7 +269,7 @@ mod tests {
 
     #[test]
     fn s0a_7_search_filters_by_level_language_and_synonym() {
-        let defs = sample();
+        let defs = sample_defs();
         assert_eq!(search_in(&defs, "", Lang::En, Level::Expert).len(), 2);
         assert_eq!(search_in(&defs, "", Lang::En, Level::Basic).len(), 1);
         assert_eq!(search_in(&defs, "debug", Lang::En, Level::Basic).len(), 1);

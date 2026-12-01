@@ -25,3 +25,19 @@ pub fn compile_windows(_cfg: &Config, _paths: &Paths) -> Compiled {
         issues: Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s0a_7_compile_windows_returns_empty_results_until_slice_7() {
+        let out = compile_windows(
+            &Config::default(),
+            &Paths {
+                install_dir: "C:\\zapret2".into(),
+            },
+        );
+        assert!(out.lines.is_empty() && out.files.is_empty() && out.issues.is_empty());
+    }
+}

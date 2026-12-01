@@ -19,3 +19,19 @@ pub fn compile_router(_cfg: &Config) -> RouterOut {
         issues: Vec::new(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn s0a_7_compile_router_returns_empty_results_until_slice_15() {
+        let out = compile_router(&Config::default());
+        assert!(
+            out.vars.is_empty()
+                && out.nfqws2_opt.is_empty()
+                && out.files.is_empty()
+                && out.issues.is_empty()
+        );
+    }
+}

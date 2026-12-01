@@ -33,4 +33,9 @@ mod tests {
         assert_eq!(apply_preset("nope", &mut cfg), Err(ErrorCode::BadChoice));
         assert_eq!(cfg, Config::default());
     }
+
+    #[test]
+    fn s0a_7_there_are_no_presets_until_slice_16() {
+        assert!(presets().is_empty());
+    }
 }

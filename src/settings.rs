@@ -123,3 +123,41 @@ impl AppSettings {
         self.remove_files = true;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_key_follows_the_level_and_stays_in_range() {
+        let mut s = AppSettings::default();
+        for (level, key) in SCAN_KEYS.iter().enumerate() {
+            s.scan_level = level;
+            assert_eq!(s.scan_key(), *key);
+        }
+        s.scan_level = 99;
+        assert_eq!(s.scan_key(), "force");
+    }
+
+    #[test]
+    fn legacy_is_empty_until_a_field_is_written() {
+        let mut s = AppSettings::default();
+        assert_eq!(s.legacy(), &Legacy::default());
+        assert!(s.legacy.is_none());
+        s.legacy_mut().hosts = "a.example".into();
+        assert_eq!(s.legacy().hosts, "a.example");
+        assert!(s.legacy.is_some());
+    }
+
+    #[test]
+    fn the_default_export_path_ends_with_the_config_file_name() {
+        assert!(default_cfg_path().ends_with("zapret2-easy-config.json"));
+    }
+
+    #[test]
+    fn uninstall_all_sets_both_remove_flags() {
+        let mut s = AppSettings::default();
+        s.uninstall_all();
+        assert!(s.remove_windivert && s.remove_files);
+    }
+}
