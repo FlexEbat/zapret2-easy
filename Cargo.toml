@@ -2,6 +2,7 @@
 name = "zapret2-easy"
 version = "0.3.0"
 edition = "2021"
+default-run = "zapret2-easy"
 rust-version = "1.75"
 description = "Desktop installer and settings editor for zapret2 on Windows 10/11 and OpenWrt"
 license = "MIT"
