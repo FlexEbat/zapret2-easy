@@ -187,4 +187,96 @@ mod tests {
     fn unknown_technique() {
         assert!(describe("--lua-desync=zzz", true)[0].contains("zzz"));
     }
+
+    const TECHNIQUES: [&str; 16] = [
+        "fake",
+        "multisplit",
+        "multidisorder",
+        "fakedsplit",
+        "fakeddisorder",
+        "hostfakesplit",
+        "syndata",
+        "oob",
+        "tcpseg",
+        "udplen",
+        "ipfrag2",
+        "wssize",
+        "http_hostcase",
+        "http_domcase",
+        "http_methodeol",
+        "http_unixeol",
+    ];
+
+    #[test]
+    fn every_known_technique_has_its_own_note_in_both_languages() {
+        for name in TECHNIQUES {
+            let (ru, en) = (base(name, false), base(name, true));
+            assert_ne!(ru, en, "{name}");
+            for note in [&ru, &en] {
+                assert!(
+                    !note.contains(name) && !note.contains('"'),
+                    "{name}: {note}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_technique_keeps_its_name_in_quotes() {
+        for en in [false, true] {
+            assert!(base("zzz", en).ends_with("\"zzz\""));
+        }
+        assert_ne!(base("zzz", false), base("zzz", true));
+    }
+
+    #[test]
+    fn every_known_parameter_gets_a_note_and_unknown_ones_get_none() {
+        let known = [
+            "tcp_md5",
+            "badsum",
+            "badseq",
+            "ip_ttl=4",
+            "ip_autottl=-1,3-20",
+            "repeats=6",
+            "pos=1,midsld",
+            "tcp_seq=2",
+            "seqovl=681",
+            "blob=fake_default_tls",
+        ];
+        for p in known {
+            let (ru, en) = (param(p, false).unwrap(), param(p, true).unwrap());
+            assert_ne!(ru, en, "{p}");
+            if let Some((_, v)) = p.split_once('=') {
+                if !p.starts_with("ip_autottl") {
+                    assert!(ru.contains(v) && en.contains(v), "{p}");
+                }
+            }
+        }
+        for p in ["zzz", "zzz=1", ""] {
+            assert!(param(p, true).is_none(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn payload_notes_cover_the_known_names_and_fall_back_to_the_value() {
+        for v in ["tls_client_hello", "quic_initial", "http_req"] {
+            let (ru, en) = (payload(v, false), payload(v, true));
+            assert_ne!(ru, en, "{v}");
+            assert!(!en.contains(v), "{en}");
+        }
+        for en in [false, true] {
+            assert!(payload("other", en).ends_with("other"));
+        }
+    }
+
+    #[test]
+    fn describe_joins_parameter_notes_and_ignores_other_arguments() {
+        let lines = describe("--filter-tcp=443 --lua-desync=syndata --lua-desync=fake:tcp_md5:zzz --payload=http_req", true);
+        assert_eq!(lines.len(), 3);
+        assert!(!lines[0].contains('('));
+        assert!(lines[1].contains("(deliberately wrong MD5") && !lines[1].contains(';'));
+        let two = describe("--lua-desync=fake:badsum:badseq", true);
+        assert!(two[0].contains("; "), "{two:?}");
+        assert!(describe("", true).is_empty());
+    }
 }
