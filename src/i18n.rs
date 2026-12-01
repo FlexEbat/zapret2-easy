@@ -56,28 +56,16 @@ mod tests {
     use super::*;
     use crate::catalog::SCRIPT;
     use crate::cmds;
-    use crate::settings::AppSettings;
 
     fn has_cyrillic(s: &str) -> bool {
         s.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))
     }
 
     fn scripts() -> Vec<String> {
-        let mut s = AppSettings::default();
-        s.uninstall_all();
-        vec![
-            cmds::download(&s),
-            cmds::probe(&s),
-            cmds::diagnostics(&s, "x.log"),
-            cmds::service_install(&s),
-            cmds::service_start(),
-            cmds::service_stop(),
-            cmds::service_autostart(true),
-            cmds::service_autostart(false),
-            cmds::update(&s),
-            cmds::uninstall(&s),
-            cmds::self_update("https://x/y.exe", "C:\\a.exe", 1),
-        ]
+        cmds::powershell_scripts()
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect()
     }
 
     #[test]

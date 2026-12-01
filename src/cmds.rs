@@ -884,3 +884,58 @@ mod tests {
         assert!(t.contains("sh install_easy.sh"));
     }
 }
+
+/// Every PowerShell script this module can produce, for the tests of both languages and the
+/// `scripts` CI job. The router scripts are shell scripts and are not listed.
+#[cfg(test)]
+pub(crate) fn powershell_scripts() -> Vec<(&'static str, String)> {
+    let mut s = AppSettings::default();
+    s.uninstall_all();
+    vec![
+        ("download", download(&s)),
+        ("probe", probe(&s)),
+        ("diagnostics", diagnostics(&s, "x.log")),
+        ("service-install", service_install(&s)),
+        ("service-start", service_start()),
+        ("service-stop", service_stop()),
+        ("service-autostart-on", service_autostart(true)),
+        ("service-autostart-off", service_autostart(false)),
+        ("update", update(&s)),
+        ("uninstall", uninstall(&s)),
+        (
+            "site-check",
+            site_check(&["example.com".to_string(), "example.org".to_string()]),
+        ),
+        ("self-check", self_check()),
+        (
+            "self-update",
+            self_update("https://example.com/a.exe", "C:\\a.exe", 1),
+        ),
+        ("import-url", import_url("https://example.com/list.txt")),
+    ]
+}
+
+#[cfg(test)]
+mod script_export_tests {
+    use super::*;
+
+    #[test]
+    fn s0b_9_every_script_is_exported_in_both_languages_for_the_parser() {
+        // A fixed folder, so the `scripts` CI job finds the files without a new environment variable.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("ps-scripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let scripts = powershell_scripts();
+        assert!(scripts.len() >= 14);
+        for (name, script) in scripts {
+            assert!(!script.trim().is_empty(), "{name}");
+            for (lang, en) in [("ru", false), ("en", true)] {
+                // The BOM tells Windows PowerShell 5.1 that the file is UTF-8, as the runner writes it.
+                let text = format!("\u{feff}{}", crate::i18n::localize(en, script.clone()));
+                std::fs::write(dir.join(format!("{name}.{lang}.ps1")), text).unwrap();
+            }
+        }
+        assert!(dir.join("download.en.ps1").exists());
+    }
+}
