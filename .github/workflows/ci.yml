@@ -52,7 +52,8 @@ jobs:
         run: |
           just cov 2>&1 | Tee-Object cov.log
           if ($LASTEXITCODE -ne 0) {
-            Select-String -Path cov.log -Pattern '\.rs|TOTAL' | ForEach-Object { Write-Host "::error title=coverage::$($_.Line -replace '\s+', ' ')" }
+            $rows = Select-String -Path cov.log -Pattern '\.rs |TOTAL' | ForEach-Object { ($_.Line -split '\s+')[0,7,9] -join ' ' }
+            Write-Host "::error title=coverage::$($rows -join ' ; ')"
             exit 1
           }
 
