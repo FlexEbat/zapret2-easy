@@ -2,6 +2,8 @@
 //! The mode comes from the `Localization` line of `tech.md`: `deferred` or `enabled`.
 
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
 
 /// Source documents of section 17. Translations live next to them as `NAME.<language>.md`.
 const DOCUMENTS: [&str; 5] = [
@@ -233,7 +235,8 @@ pub fn check(files: &BTreeMap<String, String>) -> Vec<String> {
     problems
 }
 
-fn main() {
+/// Reads the documents in `root` and checks them. Returns the exit code.
+fn run(root: &Path, err: &mut dyn Write) -> i32 {
     let mut files = BTreeMap::new();
     for name in DOCUMENTS {
         for lang in LANGUAGES {
@@ -241,19 +244,21 @@ fn main() {
                 name.to_string(),
                 name.replace(".md", &format!(".{lang}.md")),
             ] {
-                if let Ok(text) = std::fs::read_to_string(&file) {
+                if let Ok(text) = std::fs::read_to_string(root.join(&file)) {
                     files.insert(file, text);
                 }
             }
         }
     }
     let problems = check(&files);
-    if !problems.is_empty() {
-        for p in &problems {
-            eprintln!("check-docs: {p}");
-        }
-        std::process::exit(1);
+    for p in &problems {
+        let _ = writeln!(err, "check-docs: {p}");
     }
+    i32::from(!problems.is_empty())
+}
+
+fn main() {
+    std::process::exit(run(Path::new("."), &mut std::io::stderr()));
 }
 
 #[cfg(test)]
@@ -516,5 +521,62 @@ mod tests {
         let crlf = "# README\r\n\r\n## One\r\n";
         m.insert("README.md".into(), crlf.into());
         assert!(check(&m).is_empty());
+    }
+
+    fn folder(files: &[(&str, &str)]) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("z2e-docs-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, text) in files {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn s0b_2_run_is_green_for_a_clean_deferred_folder() {
+        let root = folder(&[("tech.md", "# T\n\n**Localization: deferred**\n")]);
+        let mut err = Vec::new();
+        assert_eq!(run(&root, &mut err), 0);
+        assert!(err.is_empty());
+    }
+
+    #[test]
+    fn s0b_2_run_exits_with_one_and_names_each_problem() {
+        let root = folder(&[
+            ("tech.md", "**Localization: deferred**\nTEMPLATE: x\n"),
+            ("README.md", "{{x}}"),
+        ]);
+        let mut err = Vec::new();
+        assert_eq!(run(&root, &mut err), 1);
+        let text = String::from_utf8(err).unwrap();
+        assert!(
+            text.contains("tech.md") && text.contains("README.md"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn s0b_2_run_fails_without_tech_md() {
+        let root = folder(&[]);
+        let mut err = Vec::new();
+        assert_eq!(run(&root, &mut err), 1);
+    }
+
+    #[test]
+    fn s0b_2_run_reads_translations_next_to_the_sources() {
+        let tech = "# T\n\n**Version: v1**\n\n**Localization: enabled**\n";
+        let ru = format!("<!-- i18n-source: tech.md sha256:{} -->\n# T\n\n**Version: v1**\n\n**Localization: enabled**\n", source_hash(tech));
+        let root = folder(&[("tech.md", tech), ("tech.ru.md", &ru)]);
+        let mut err = Vec::new();
+        assert_eq!(run(&root, &mut err), 1, "the other documents are missing");
+        let text = String::from_utf8(err).unwrap();
+        assert!(!text.contains("tech.ru.md"), "{text}");
+        assert!(
+            text.contains("README.md: the source document is missing"),
+            "{text}"
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! Checks a commit message against the format of section 11: `type(scope): summary`.
 //! Usage: `check-commit-msg [FILE]`. Without a file the message is read from standard input.
 
-use std::io::Read;
+use std::io::{Read, Write};
 
 const TYPES: [&str; 6] = ["feat", "fix", "test", "refactor", "chore", "docs"];
 const MAX_SUMMARY: usize = 50;
@@ -63,23 +63,35 @@ pub fn check(message: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+/// Runs the check for the given arguments. The message comes from the first argument (a file) or
+/// from `stdin`. Returns the exit code and writes the reason to `err`.
+fn run(args: &[String], stdin: &mut dyn Read, err: &mut dyn Write) -> i32 {
     let message = match args.first() {
-        Some(path) => std::fs::read_to_string(path).unwrap_or_else(|e| {
-            eprintln!("check-commit-msg: cannot read {path}: {e}");
-            std::process::exit(1);
-        }),
+        Some(path) => match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                let _ = writeln!(err, "check-commit-msg: cannot read {path}: {e}");
+                return 1;
+            }
+        },
         None => {
             let mut text = String::new();
-            let _ = std::io::stdin().read_to_string(&mut text);
+            let _ = stdin.read_to_string(&mut text);
             text
         }
     };
-    if let Err(reason) = check(&message) {
-        eprintln!("check-commit-msg: {reason}");
-        std::process::exit(1);
+    match check(&message) {
+        Ok(()) => 0,
+        Err(reason) => {
+            let _ = writeln!(err, "check-commit-msg: {reason}");
+            1
+        }
     }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(run(&args, &mut std::io::stdin(), &mut std::io::stderr()));
 }
 
 #[cfg(test)]
@@ -165,5 +177,39 @@ mod tests {
     fn s0b_3_counts_characters_not_bytes() {
         let summary = "é".repeat(50);
         assert_eq!(check(&format!("feat(a): {summary}")), Ok(()));
+    }
+
+    fn run_with(args: &[&str], stdin: &str) -> (i32, String) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut err = Vec::new();
+        let code = run(&args, &mut stdin.as_bytes(), &mut err);
+        (code, String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn s0b_3_run_reads_standard_input_without_arguments() {
+        assert_eq!(run_with(&[], "feat(a): add b"), (0, String::new()));
+        let (code, err) = run_with(&[], "bad message");
+        assert_eq!(code, 1);
+        assert!(err.starts_with("check-commit-msg:"), "{err}");
+    }
+
+    #[test]
+    fn s0b_3_run_reads_the_message_from_a_file() {
+        let dir = std::env::temp_dir().join(format!("z2e-commit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.txt");
+        let bad = dir.join("bad.txt");
+        std::fs::write(&good, "fix(a): repair b\n").unwrap();
+        std::fs::write(&bad, "Fix: no scope.\n").unwrap();
+        assert_eq!(run_with(&[good.to_str().unwrap()], "").0, 0);
+        assert_eq!(run_with(&[bad.to_str().unwrap()], "").0, 1);
+    }
+
+    #[test]
+    fn s0b_3_run_reports_an_unreadable_file() {
+        let (code, err) = run_with(&["/no/such/commit/file"], "");
+        assert_eq!(code, 1);
+        assert!(err.contains("cannot read"), "{err}");
     }
 }

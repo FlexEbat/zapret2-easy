@@ -3,6 +3,7 @@
 //! Usage: `check-criteria [--through LABEL]`. The option limits the check to the slices
 //! from the first one up to and including the slice LABEL, in document order.
 
+use std::io::Write;
 use std::path::Path;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -177,42 +178,54 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let through = match args.as_slice() {
+/// Runs the check in `root`, the folder with `tech.md`, `src` and `tests`. Returns the exit code.
+fn run(args: &[String], root: &Path, err: &mut dyn Write) -> i32 {
+    let through = match args {
         [] => None,
         [flag, label] if flag == "--through" => Some(label.as_str()),
         _ => {
-            eprintln!("usage: check-criteria [--through LABEL]");
-            std::process::exit(2);
+            let _ = writeln!(err, "usage: check-criteria [--through LABEL]");
+            return 2;
         }
     };
-    let tech = std::fs::read_to_string("tech.md").unwrap_or_else(|e| {
-        eprintln!("check-criteria: cannot read tech.md: {e}");
-        std::process::exit(1);
-    });
+    let tech = match std::fs::read_to_string(root.join("tech.md")) {
+        Ok(text) => text,
+        Err(e) => {
+            let _ = writeln!(err, "check-criteria: cannot read tech.md: {e}");
+            return 1;
+        }
+    };
     let mut files = Vec::new();
-    rust_files(Path::new("src"), &mut files);
-    rust_files(Path::new("tests"), &mut files);
+    rust_files(&root.join("src"), &mut files);
+    rust_files(&root.join("tests"), &mut files);
     let names: Vec<String> = files
         .iter()
         .filter_map(|f| std::fs::read_to_string(f).ok())
         .flat_map(|text| test_names(&text))
         .collect();
     match missing(&tech, &names, through) {
-        Ok(list) if list.is_empty() => {}
+        Ok(list) if list.is_empty() => 0,
         Ok(list) => {
-            eprintln!("check-criteria: {} criteria without a test:", list.len());
+            let _ = writeln!(
+                err,
+                "check-criteria: {} criteria without a test:",
+                list.len()
+            );
             for item in list {
-                eprintln!("  {item}");
+                let _ = writeln!(err, "  {item}");
             }
-            std::process::exit(1);
+            1
         }
         Err(e) => {
-            eprintln!("check-criteria: {e}");
-            std::process::exit(2);
+            let _ = writeln!(err, "check-criteria: {e}");
+            2
         }
     }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    std::process::exit(run(&args, Path::new("."), &mut std::io::stderr()));
 }
 
 #[cfg(test)]
@@ -341,5 +354,69 @@ mod tests {
     #[test]
     fn s0b_1_through_an_unknown_slice_is_an_error() {
         assert!(missing(SPEC, &names(&[]), Some("Z")).is_err());
+    }
+
+    fn project(tech: &str, test_source: &str) -> std::path::PathBuf {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let root = std::env::temp_dir().join(format!("z2e-criteria-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("tests/e2e")).unwrap();
+        std::fs::write(root.join("tech.md"), tech).unwrap();
+        std::fs::write(root.join("tests/e2e/a.rs"), test_source).unwrap();
+        std::fs::write(root.join("src/notes.txt"), "not rust").unwrap();
+        root
+    }
+
+    fn run_in(args: &[&str], root: &Path) -> (i32, String) {
+        let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut err = Vec::new();
+        let code = run(&args, root, &mut err);
+        (code, String::from_utf8(err).unwrap())
+    }
+
+    #[test]
+    fn s0b_1_run_exits_with_one_and_lists_missing_ids() {
+        let root = project(SPEC, "#[test]\nfn s0a_1_x() {}\n");
+        let (code, err) = run_in(&[], &root);
+        assert_eq!(code, 1);
+        assert!(err.contains("2 criteria without a test"), "{err}");
+        assert!(err.contains("S0A.2") && err.contains("S6.1"), "{err}");
+    }
+
+    #[test]
+    fn s0b_1_run_exits_with_zero_when_every_criterion_has_a_test() {
+        let root = project(
+            SPEC,
+            "#[test]\nfn s0a_1_x() {}\n#[test]\nfn s0a_2_x() {}\n#[test]\nfn s6_1_x() {}\n",
+        );
+        assert_eq!(run_in(&[], &root), (0, String::new()));
+    }
+
+    #[test]
+    fn s0b_1_run_honours_the_through_option() {
+        let root = project(SPEC, "#[test]\nfn s0a_1_x() {}\n#[test]\nfn s0a_2_x() {}\n");
+        assert_eq!(run_in(&["--through", "0A"], &root).0, 0);
+        assert_eq!(run_in(&["--through", "6"], &root).0, 1);
+    }
+
+    #[test]
+    fn s0b_1_run_rejects_bad_usage_and_unknown_slices() {
+        let root = project(SPEC, "");
+        assert_eq!(run_in(&["--bogus"], &root).0, 2);
+        assert_eq!(run_in(&["--through"], &root).0, 2);
+        let (code, err) = run_in(&["--through", "Z"], &root);
+        assert_eq!(code, 2);
+        assert!(err.contains("no slice"), "{err}");
+    }
+
+    #[test]
+    fn s0b_1_run_reports_a_missing_tech_md() {
+        let root = project(SPEC, "");
+        std::fs::remove_file(root.join("tech.md")).unwrap();
+        let (code, err) = run_in(&[], &root);
+        assert_eq!(code, 1);
+        assert!(err.contains("cannot read tech.md"), "{err}");
     }
 }
