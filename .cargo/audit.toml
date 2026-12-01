@@ -1,0 +1,3 @@
+# Same reasons as deny.toml: the affected code does not exist in the Windows build.
+[advisories]
+ignore = ["RUSTSEC-2026-0194", "RUSTSEC-2026-0195", "RUSTSEC-2026-0257"]
