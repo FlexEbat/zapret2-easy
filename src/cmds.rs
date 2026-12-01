@@ -375,8 +375,9 @@ pub fn build_conf(s: &AppSettings) -> Option<Conf> {
     })
 }
 
-pub fn service_install(s: &AppSettings) -> String {
-    script(&format!(
+pub fn service_install(s: &AppSettings) -> Result<String, ErrorCode> {
+    checked_dir(s)?;
+    Ok(script(&format!(
         r#"$exe = {exe}
 $conf = {conf}
 if (-not (Test-Path $conf)) {{ throw "No guide.conf. Save the configuration first." }}
@@ -396,7 +397,27 @@ Write-Host "Service installed and started"
         exe = ps_quote(&winws_exe(s)),
         conf = ps_quote(&conf_path(s)),
         svc = SERVICE,
-    ))
+    )))
+}
+
+/// Which service buttons are enabled for a state reported by `probe`:
+/// `Running`, `Stopped`, other states of an existing service, or `None` when there is no service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ServiceActions {
+    pub start: bool,
+    pub stop: bool,
+    pub autostart_on: bool,
+    pub autostart_off: bool,
+}
+
+pub fn service_actions(status: &str) -> ServiceActions {
+    let exists = !matches!(status, "" | "None");
+    ServiceActions {
+        start: status == "Stopped",
+        stop: status == "Running",
+        autostart_on: exists,
+        autostart_off: exists,
+    }
 }
 
 pub fn service_start() -> String {
@@ -923,7 +944,7 @@ pub(crate) fn powershell_scripts() -> Vec<(&'static str, String)> {
         ("download", download(&s).unwrap()),
         ("probe", probe(&s).unwrap()),
         ("diagnostics", diagnostics(&s, "x.log")),
-        ("service-install", service_install(&s)),
+        ("service-install", service_install(&s).unwrap()),
         ("service-start", service_start()),
         ("service-stop", service_stop()),
         ("service-autostart-on", service_autostart(true)),
@@ -1516,5 +1537,186 @@ mod slice1_tests {
             assert_ne!(ru, en);
             assert!(en.starts_with("The install folder is not valid"));
         }
+    }
+}
+
+#[cfg(test)]
+mod slice3_tests {
+    use super::*;
+
+    fn pos(text: &str, needle: &str) -> usize {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is missing"))
+    }
+
+    // ------------------------------------------------------------------ S3.1
+
+    #[test]
+    fn s3_1_the_binary_path_is_the_quoted_exe_and_the_quoted_conf_after_an_at_sign() {
+        let script = service_install(&AppSettings::default()).unwrap();
+        assert!(script.contains(r#"$bin = '"' + $exe + '" @"' + $conf + '"'"#));
+        assert!(script.contains(r"$exe = 'C:\zapret2\binaries\windows-x86_64\winws2.exe'"));
+        assert!(script.contains(r"$conf = 'C:\zapret2\guide.conf'"));
+        assert!(script.contains("-BinaryPathName $bin"));
+    }
+
+    #[test]
+    fn s3_1_the_service_is_created_automatic_and_started() {
+        let script = service_install(&AppSettings::default()).unwrap();
+        assert!(script.contains("-StartupType Automatic"));
+        assert!(
+            pos(&script, "New-Service -Name 'winws2'")
+                < pos(&script, "Start-Service -Name 'winws2'")
+        );
+    }
+
+    #[test]
+    fn s3_1_an_existing_service_of_the_same_name_is_removed_before_the_new_one_is_created() {
+        let script = service_install(&AppSettings::default()).unwrap();
+        let exists = pos(
+            &script,
+            "if (Get-Service -Name 'winws2' -ErrorAction SilentlyContinue)",
+        );
+        let stop = pos(&script, "Stop-Service -Name 'winws2' -Force");
+        let delete = pos(&script, "sc.exe delete 'winws2'");
+        let create = pos(&script, "New-Service -Name 'winws2'");
+        assert!(exists < stop && stop < delete && delete < create);
+    }
+
+    #[test]
+    fn s3_1_a_missing_configuration_stops_the_script_before_anything_changes() {
+        let script = service_install(&AppSettings::default()).unwrap();
+        let check = pos(&script, "if (-not (Test-Path $conf)) { throw");
+        assert!(check < pos(&script, "Stop-Service") && check < pos(&script, "New-Service"));
+    }
+
+    #[test]
+    fn s3_1_a_quote_in_the_folder_is_escaped_for_powershell() {
+        let s = AppSettings {
+            install_dir: "C:\\it's".into(),
+            ..AppSettings::default()
+        };
+        let script = service_install(&s).unwrap();
+        assert!(
+            script.contains(r"$conf = 'C:\it''s\guide.conf'"),
+            "{script}"
+        );
+    }
+
+    #[test]
+    fn s3_1_a_folder_with_a_space_generates_no_service_script() {
+        let s = AppSettings {
+            install_dir: "C:\\Program Files\\z".into(),
+            ..AppSettings::default()
+        };
+        assert_eq!(service_install(&s).unwrap_err(), ErrorCode::ContainsSpace);
+    }
+
+    // ------------------------------------------------------------------ S3.2
+
+    #[test]
+    fn s3_2_start_is_enabled_only_for_a_stopped_service() {
+        for (status, start) in [
+            ("Stopped", true),
+            ("Running", false),
+            ("None", false),
+            ("", false),
+            ("StartPending", false),
+            ("Paused", false),
+        ] {
+            assert_eq!(service_actions(status).start, start, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn s3_2_stop_is_enabled_only_for_a_running_service() {
+        for (status, stop) in [
+            ("Running", true),
+            ("Stopped", false),
+            ("None", false),
+            ("", false),
+            ("StopPending", false),
+        ] {
+            assert_eq!(service_actions(status).stop, stop, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn s3_2_the_start_type_buttons_need_an_existing_service() {
+        for (status, exists) in [
+            ("Running", true),
+            ("Stopped", true),
+            ("Paused", true),
+            ("StartPending", true),
+            ("None", false),
+            ("", false),
+        ] {
+            let a = service_actions(status);
+            assert_eq!(
+                (a.autostart_on, a.autostart_off),
+                (exists, exists),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn s3_2_start_and_stop_are_never_both_enabled() {
+        for status in [
+            "Running",
+            "Stopped",
+            "None",
+            "",
+            "Paused",
+            "StartPending",
+            "x",
+        ] {
+            let a = service_actions(status);
+            assert!(!(a.start && a.stop), "{status:?}");
+        }
+    }
+
+    // ------------------------------------------------------------------ S3.3
+
+    #[test]
+    fn s3_3_stop_does_not_touch_the_start_type() {
+        let script = service_stop();
+        assert!(script.contains("Stop-Service -Name 'winws2' -Force"));
+        for forbidden in [
+            "Set-Service",
+            "StartupType",
+            "sc.exe config",
+            "sc.exe delete",
+        ] {
+            assert!(!script.contains(forbidden), "{forbidden}");
+        }
+        assert!(script.contains("Autostart is kept"));
+    }
+
+    #[test]
+    fn s3_3_disabling_autostart_does_not_stop_a_running_service() {
+        for on in [true, false] {
+            let script = service_autostart(on);
+            for forbidden in [
+                "Stop-Service",
+                "Start-Service",
+                "Restart-Service",
+                "sc.exe stop",
+                "taskkill",
+            ] {
+                assert!(!script.contains(forbidden), "{forbidden}");
+            }
+            assert!(script.contains(&format!(
+                "Set-Service -Name 'winws2' -StartupType {}",
+                if on { "Automatic" } else { "Manual" }
+            )));
+        }
+    }
+
+    #[test]
+    fn s3_3_start_only_starts_the_service() {
+        let script = service_start();
+        assert!(script.contains("Start-Service -Name 'winws2'"));
+        assert!(!script.contains("Set-Service") && !script.contains("Stop-Service"));
     }
 }

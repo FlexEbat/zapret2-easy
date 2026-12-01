@@ -17,7 +17,7 @@ impl App {
                     free && self.status.conf,
                 ) {
                     let sc = cmds::service_install(&self.s);
-                    self.start(Task::ServiceInstall, sc, ctx);
+                    self.start_checked(Task::ServiceInstall, sc, ctx);
                 }
                 if !self.status.conf {
                     caption(
@@ -31,13 +31,13 @@ impl App {
                 }
             });
             ui.add_space(8.0);
-            let has = self.status.service == "Running" || self.status.service == "Stopped";
+            let act = cmds::service_actions(&self.status.service);
             ui.horizontal(|ui| {
                 if btn(
                     ui,
                     t!(self.s, "Запустить", "Start"),
                     false,
-                    free && has && self.status.service == "Stopped",
+                    free && act.start,
                 ) {
                     self.start(Task::ServiceCtl, cmds::service_start(), ctx);
                 }
@@ -45,7 +45,7 @@ impl App {
                     ui,
                     t!(self.s, "Временно остановить", "Stop for now"),
                     false,
-                    free && self.status.service == "Running",
+                    free && act.stop,
                 ) {
                     self.start(Task::ServiceCtl, cmds::service_stop(), ctx);
                 }
@@ -53,7 +53,7 @@ impl App {
                     ui,
                     t!(self.s, "Включить автозапуск", "Enable autostart"),
                     false,
-                    free && has,
+                    free && act.autostart_on,
                 ) {
                     self.start(Task::ServiceCtl, cmds::service_autostart(true), ctx);
                 }
@@ -61,7 +61,7 @@ impl App {
                     ui,
                     t!(self.s, "Отключить автозапуск", "Disable autostart"),
                     false,
-                    free && has,
+                    free && act.autostart_off,
                 ) {
                     self.start(Task::ServiceCtl, cmds::service_autostart(false), ctx);
                 }
