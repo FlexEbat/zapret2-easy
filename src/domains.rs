@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize() {
+    fn normalize_cases() {
         assert_eq!(
             normalize_domain("https://YouTube.com/watch?v=1").as_deref(),
             Some("youtube.com")
@@ -147,20 +147,86 @@ mod tests {
     }
 
     #[test]
-    fn sample_spreads() {
+    fn s2_2_the_default_set_has_at_least_40_valid_unique_domains() {
+        let all: Vec<&str> = DEFAULT_SWEEP.lines().collect();
+        assert!(all.len() >= 40, "{}", all.len());
+        let mut unique = all.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), all.len());
+        for d in &all {
+            assert_eq!(normalize_domain(d).as_deref(), Some(*d), "{d}");
+        }
+        let (_, r) = clean(DEFAULT_SWEEP, 1000);
+        assert_eq!((r.invalid, r.dupes, r.kept), (0, 0, all.len()));
+    }
+
+    #[test]
+    fn s2_2_the_default_set_covers_many_categories_not_two_sites() {
+        let categories: [(&str, &[&str]); 9] = [
+            ("video", &["youtube.com", "twitch.tv", "vimeo.com"]),
+            (
+                "social",
+                &["instagram.com", "facebook.com", "x.com", "reddit.com"],
+            ),
+            (
+                "messengers",
+                &["discord.com", "telegram.org", "signal.org", "whatsapp.com"],
+            ),
+            ("code", &["github.com", "stackoverflow.com", "npmjs.com"]),
+            ("news", &["bbc.com", "reuters.com", "nytimes.com"]),
+            ("music", &["spotify.com", "soundcloud.com"]),
+            (
+                "cloud and files",
+                &["dropbox.com", "mega.nz", "cloudflare.com"],
+            ),
+            ("privacy", &["proton.me", "torproject.org"]),
+            (
+                "ai and tools",
+                &["openai.com", "claude.ai", "notion.so", "figma.com"],
+            ),
+        ];
+        let all: Vec<&str> = DEFAULT_SWEEP.lines().collect();
+        for (name, sites) in categories {
+            assert!(
+                sites.iter().any(|s| all.contains(s)),
+                "no site of the category {name}"
+            );
+        }
+        let tlds: std::collections::HashSet<&str> =
+            all.iter().filter_map(|d| d.rsplit('.').next()).collect();
+        assert!(tlds.len() >= 6, "{tlds:?}");
+    }
+
+    #[test]
+    fn s2_2_the_sample_spreads_over_the_whole_list() {
         let list = (0..50)
             .map(|i| format!("d{i}.com"))
             .collect::<Vec<_>>()
             .join("\n");
-        let s = sample(&list, 5);
         assert_eq!(
-            s,
+            sample(&list, 5),
             vec!["d0.com", "d10.com", "d20.com", "d30.com", "d40.com"]
         );
         assert_eq!(sample("a.com\nb.com", 5).len(), 2);
-        let (_, r) = clean(DEFAULT_SWEEP, 1000);
-        assert_eq!(r.invalid + r.dupes, 0);
-        assert!(r.kept >= 40);
+        assert_eq!(sample("a.com\nb.com", 0).len(), 2);
+    }
+
+    #[test]
+    fn s2_2_a_sample_of_the_default_set_reaches_both_ends_of_the_list() {
+        let all: Vec<&str> = DEFAULT_SWEEP.lines().collect();
+        let picked = sample(DEFAULT_SWEEP, 10);
+        assert_eq!(picked.len(), 10);
+        assert_eq!(picked[0], all[0]);
+        let last_index = all.iter().position(|d| *d == picked[9]).unwrap();
+        assert!(
+            last_index >= all.len() * 8 / 10,
+            "{last_index} of {}",
+            all.len()
+        );
+        let mut unique = picked.clone();
+        unique.dedup();
+        assert_eq!(unique.len(), picked.len());
     }
 
     #[test]
