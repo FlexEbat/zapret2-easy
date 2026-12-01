@@ -282,12 +282,14 @@ impl App {
                 muted(ui, t!(self.s, "Проверка QUIC не выполнялась или curl не поддерживает HTTP/3. Можно взять стандартное правило из config.default zapret2 (не проверено на вашей сети)", "The QUIC test did not run or curl lacks HTTP/3. You can take the standard rule from zapret2 config.default (untested on your network)"));
                 if small_btn(
                     ui,
-                    t!(self.s, "Стандартное правило QUIC", "Standard QUIC rule"),
+                    t!(
+                        self.s,
+                        "Стандартное правило QUIC (не проверено)",
+                        "Standard QUIC rule (untested)"
+                    ),
                     true,
                 ) {
-                    self.s.legacy_mut().quic_strategy =
-                        "--payload=quic_initial --lua-desync=fake:blob=fake_default_quic:repeats=6"
-                            .into();
+                    self.s.legacy_mut().quic_strategy = sweep::DEFAULT_QUIC.into();
                 }
             }
         });

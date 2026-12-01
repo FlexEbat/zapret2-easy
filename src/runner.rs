@@ -313,3 +313,151 @@ pub fn show_in_folder(path: &str) {
         .arg(format!("/select,{path}"))
         .spawn();
 }
+
+// ------------------------------------------------------------------ the sweep on a real machine
+
+#[cfg(windows)]
+const NULL: &str = "NUL";
+#[cfg(not(windows))]
+const NULL: &str = "/dev/null";
+#[cfg(windows)]
+const CURL: &str = "curl.exe";
+#[cfg(not(windows))]
+const CURL: &str = "curl";
+
+pub(crate) fn hide(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+fn curl_ok(domain: &str, http3: bool) -> bool {
+    let mut cmd = Command::new(CURL);
+    cmd.args(["-s", "-o", NULL, "-4", "--connect-timeout", "4", "-m", "8"]);
+    if http3 {
+        cmd.arg("--http3-only");
+    }
+    cmd.arg(format!("https://{domain}/"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide(&mut cmd);
+    cmd.status().map(|s| s.success()).unwrap_or(false)
+}
+
+/// Checks all domains in parallel, 32 at a time.
+fn test_all_domains(domains: &[String], http3: bool) -> Vec<bool> {
+    let mut out = Vec::with_capacity(domains.len());
+    for chunk in domains.chunks(32) {
+        let part: Vec<bool> = std::thread::scope(|sc| {
+            let hs: Vec<_> = chunk
+                .iter()
+                .map(|d| sc.spawn(move || curl_ok(d, http3)))
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap_or(false)).collect()
+        });
+        out.extend(part);
+    }
+    out
+}
+
+fn curl_has_http3() -> bool {
+    let mut cmd = Command::new(CURL);
+    cmd.arg("--version")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    hide(&mut cmd);
+    cmd.output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("HTTP3"))
+        .unwrap_or(false)
+}
+
+fn sc(args: &[&str]) -> String {
+    let mut cmd = Command::new("sc.exe");
+    cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::null());
+    hide(&mut cmd);
+    cmd.output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default()
+}
+
+fn kill_winws_processes() {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/F", "/IM", "winws2.exe", "/T"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    hide(&mut cmd);
+    let _ = cmd.status();
+}
+
+/// `SweepEnv` backed by `winws2.exe`, `curl.exe` and `sc.exe`.
+pub struct RealSweepEnv {
+    s: crate::settings::AppSettings,
+}
+
+impl RealSweepEnv {
+    pub fn new(s: crate::settings::AppSettings) -> Self {
+        Self { s }
+    }
+}
+
+impl crate::sweep::SweepEnv for RealSweepEnv {
+    fn winws_exists(&self) -> bool {
+        std::path::Path::new(&crate::cmds::winws_exe(&self.s)).exists() || !cfg!(windows)
+    }
+
+    fn service_running(&self) -> bool {
+        sc(&["query", "winws2"]).contains("RUNNING")
+    }
+
+    fn stop_service(&self) {
+        sc(&["stop", "winws2"]);
+    }
+
+    fn start_service(&self) {
+        sc(&["start", "winws2"]);
+    }
+
+    fn kill_winws(&self) {
+        kill_winws_processes();
+    }
+
+    fn has_http3(&self) -> bool {
+        curl_has_http3()
+    }
+
+    fn test_all(&self, domains: &[String], http3: bool) -> Vec<bool> {
+        test_all_domains(domains, http3)
+    }
+
+    fn try_strategy(&self, args: &str, quic: bool, domains: &[String]) -> Option<Vec<bool>> {
+        let conf = crate::cmds::sweep_conf(&self.s, args, quic);
+        let path = std::env::temp_dir().join("zapret2-easy-sweep.conf");
+        std::fs::write(&path, conf).ok()?;
+        let mut cmd = Command::new(crate::cmds::winws_exe(&self.s));
+        cmd.arg(format!("@{}", path.to_string_lossy()))
+            .current_dir(crate::cmds::winws_dir(&self.s))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide(&mut cmd);
+        let mut child = cmd.spawn().ok()?;
+        std::thread::sleep(std::time::Duration::from_millis(1600));
+        if let Ok(Some(_)) = child.try_wait() {
+            return None;
+        }
+        let res = test_all_domains(domains, quic);
+        let _ = child.kill();
+        let _ = child.wait();
+        kill_winws_processes();
+        Some(res)
+    }
+
+    fn pause(&self, secs: u64) {
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+    }
+}

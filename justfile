@@ -1,7 +1,7 @@
 # Task runner of section 2 of tech.md. Task names are the same in every stack.
 
 # The newest slice whose criteria must have tests. Raise it when a slice starts.
-current_slice := "1"
+current_slice := "2"
 
 default: gate
 
