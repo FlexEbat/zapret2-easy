@@ -62,6 +62,19 @@ impl App {
                         },
                         if st.installed { p.ok } else { p.muted },
                     );
+                    if st.installed {
+                        let version = if st.version.is_empty() {
+                            t!(self.s, "неизвестна", "unknown")
+                        } else {
+                            st.version.as_str()
+                        };
+                        status_row(
+                            ui,
+                            t!(self.s, "Версия zapret2:", "zapret2 version:"),
+                            version,
+                            p.text2,
+                        );
+                    }
                     status_row(
                         ui,
                         t!(self.s, "Конфигурация:", "Configuration:"),

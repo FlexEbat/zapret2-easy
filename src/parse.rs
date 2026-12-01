@@ -1,5 +1,30 @@
 //! Output line parsing: ANSI cleanup and site check results.
 
+/// The state reported by the `probe` script: `installed=..;conf=..;service=..;version=..`.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub installed: bool,
+    pub conf: bool,
+    pub service: String,
+    pub version: String,
+}
+
+/// Reads one `probe` output line. Other lines give `None`.
+pub fn parse_probe(line: &str) -> Option<Probe> {
+    let rest = line.trim().strip_prefix("installed=")?;
+    let mut out = Probe::default();
+    for part in format!("installed={rest}").split(';') {
+        match part.split_once('=') {
+            Some(("installed", v)) => out.installed = v == "True",
+            Some(("conf", v)) => out.conf = v == "True",
+            Some(("service", v)) => out.service = v.to_string(),
+            Some(("version", v)) => out.version = v.to_string(),
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
 /// Removes ANSI sequences and carriage returns from an output line.
 pub fn clean_line(line: &str) -> String {
     let mut out = String::with_capacity(line.len());

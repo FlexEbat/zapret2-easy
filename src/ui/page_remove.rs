@@ -43,7 +43,7 @@ impl App {
                 .clicked()
             {
                 let sc = cmds::uninstall(&self.s);
-                self.start(Task::Uninstall, sc, ctx);
+                self.start_checked(Task::Uninstall, sc, ctx);
             }
         });
     }

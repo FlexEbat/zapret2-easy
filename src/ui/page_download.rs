@@ -21,7 +21,7 @@ impl App {
                     self.win_free(),
                 ) {
                     let sc = cmds::download(&self.s);
-                    self.start(Task::Download, sc, ctx);
+                    self.start_checked(Task::Download, sc, ctx);
                 }
                 if self.status.installed {
                     let v = if self.status.version.is_empty() {

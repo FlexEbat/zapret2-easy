@@ -20,7 +20,7 @@ impl App {
             ),
         );
         card(ui, |ui| {
-            muted(ui, t!(self.s, "Если комплект изменился, программа остановит службу, сохранит копию папки zapret-winws и заменит файлы. guide.conf и список доменов останутся", "If the bundle changed, the service is stopped, the zapret-winws folder is backed up and files are replaced. guide.conf and the domain list are kept"));
+            muted(ui, t!(self.s, "Если вышла новая версия, программа остановит службу, сохранит копию папок binaries, lua и files в backup-<время> и заменит файлы. guide.conf и списки доменов останутся", "If a new version is out, the service is stopped, the binaries, lua and files folders are copied into backup-<time> and the files are replaced. guide.conf and the domain lists are kept"));
             ui.add_space(12.0);
             if btn(
                 ui,
@@ -29,7 +29,7 @@ impl App {
                 self.win_free() && self.status.installed,
             ) {
                 let sc = cmds::update(&self.s);
-                self.start(Task::Update, sc, ctx);
+                self.start_checked(Task::Update, sc, ctx);
             }
         });
     }

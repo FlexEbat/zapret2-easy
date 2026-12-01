@@ -1,4 +1,5 @@
 use crate::model::storage::{self, LoadError};
+use crate::model::validate::ErrorCode;
 use crate::model::Config;
 use crate::parse;
 use crate::runner::{self, Msg, Runner, Task};
@@ -58,6 +59,31 @@ pub struct App {
     pub(crate) update_msg: String,
     pub(crate) list_buf: Vec<String>,
     pub(crate) diag_path: Option<String>,
+}
+
+/// The log line for an install folder that the shared rules reject.
+pub(crate) fn folder_error(code: ErrorCode, en: bool) -> String {
+    let reason = match code {
+        ErrorCode::ContainsSpace => crate::i18n::tr(
+            en,
+            "в пути нет места пробелам",
+            "the path must not contain spaces",
+        ),
+        ErrorCode::ControlCharacter => crate::i18n::tr(
+            en,
+            "в пути есть управляющий символ",
+            "the path has a control character",
+        ),
+        _ => crate::i18n::tr(en, "укажите папку", "enter a folder"),
+    };
+    format!(
+        "{}: {reason}",
+        crate::i18n::tr(
+            en,
+            "Папка установки не подходит",
+            "The install folder is not valid"
+        )
+    )
 }
 
 pub(crate) fn newer(tag: &str, cur: &str) -> bool {
@@ -151,9 +177,28 @@ impl App {
         }
     }
 
+    /// Starts `task` with a script that depends on the install folder. An invalid folder is
+    /// reported in the log and nothing runs.
+    pub(crate) fn start_checked(
+        &mut self,
+        task: Task,
+        script: Result<String, ErrorCode>,
+        ctx: &egui::Context,
+    ) {
+        match script {
+            Ok(script) => self.start(task, script, ctx),
+            Err(code) => {
+                let text = folder_error(code, self.s.en);
+                self.push(Kind::Err, text);
+            }
+        }
+    }
+
     pub(crate) fn probe(&mut self, ctx: &egui::Context) {
         if !self.runner.is_busy() {
-            self.runner.run_ps(Task::Probe, &cmds::probe(&self.s), ctx);
+            if let Ok(script) = cmds::probe(&self.s) {
+                self.runner.run_ps(Task::Probe, &script, ctx);
+            }
         }
     }
 
@@ -187,21 +232,14 @@ impl App {
         while let Ok(msg) = self.runner.rx.try_recv() {
             match msg {
                 Msg::Line(Task::Probe, line) => {
-                    if let Some(rest) = line.trim().strip_prefix("installed=") {
-                        let mut st = Status {
+                    if let Some(probe) = parse::parse_probe(&line) {
+                        self.status = Status {
                             known: true,
-                            ..Default::default()
+                            installed: probe.installed,
+                            conf: probe.conf,
+                            service: probe.service,
+                            version: probe.version,
                         };
-                        for part in format!("installed={rest}").split(';') {
-                            match part.split_once('=') {
-                                Some(("installed", v)) => st.installed = v == "True",
-                                Some(("conf", v)) => st.conf = v == "True",
-                                Some(("service", v)) => st.service = v.to_string(),
-                                Some(("version", v)) => st.version = v.to_string(),
-                                _ => {}
-                            }
-                        }
-                        self.status = st;
                     }
                 }
                 Msg::Line(Task::SiteCheck, line) => {
