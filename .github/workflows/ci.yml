@@ -52,7 +52,7 @@ jobs:
         run: |
           just cov 2>&1 | Tee-Object cov.log
           if ($LASTEXITCODE -ne 0) {
-            Get-Content cov.log -Tail 30 | ForEach-Object { Write-Host "::error title=coverage::$_" }
+            Select-String -Path cov.log -Pattern '\.rs|TOTAL' | ForEach-Object { Write-Host "::error title=coverage::$($_.Line -replace '\s+', ' ')" }
             exit 1
           }
 
