@@ -20,8 +20,9 @@ types:
 test:
     cargo test --all-features
 
+# The drawing code (pages, window loop, tray, theme, process starting) is covered by e2e and manual criteria.
 cov:
-    cargo llvm-cov --all-features --fail-under-lines 90
+    cargo llvm-cov --all-features --fail-under-lines 90 --ignore-filename-regex 'src[/\\](ui|app|tray|main|icon|theme|runner)([/\\.]|$)'
 
 docs:
     cargo run --bin check-docs

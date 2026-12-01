@@ -32,9 +32,29 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
         with:
           tool: just,cargo-llvm-cov
-      - name: Gate
+      - name: Format
         shell: pwsh
-        run: just gate
+        run: just fmt
+      - name: Lint
+        shell: pwsh
+        run: just lint
+      - name: Types
+        shell: pwsh
+        run: just types
+      - name: Documents
+        shell: pwsh
+        run: just docs
+      - name: Criteria
+        shell: pwsh
+        run: just criteria
+      - name: Coverage
+        shell: pwsh
+        run: |
+          just cov 2>&1 | Tee-Object cov.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content cov.log -Tail 30 | ForEach-Object { Write-Host "::error title=coverage::$_" }
+            exit 1
+          }
 
   e2e:
     runs-on: windows-latest
@@ -124,7 +144,12 @@ jobs:
           tool: just,cargo-audit,cargo-deny
       - name: Audit dependencies
         shell: pwsh
-        run: just audit
+        run: |
+          just audit 2>&1 | Tee-Object audit.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content audit.log -Tail 30 | ForEach-Object { Write-Host "::error title=audit::$_" }
+            exit 1
+          }
 
   secrets:
     runs-on: ubuntu-latest
@@ -132,11 +157,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
-        with:
-          tool: just,gitleaks
       - name: Search history for secrets
-        run: just secrets
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   mutation:
     if: github.event_name == 'pull_request'
