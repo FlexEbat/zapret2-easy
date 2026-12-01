@@ -37,6 +37,16 @@ fn base(name: &str, en: bool) -> String {
             "Кладёт данные в SYN-пакет",
             "Puts data into the SYN packet",
         ),
+        "drop" => crate::i18n::tr(
+            en,
+            "Отбрасывает исходный пакет, чтобы до сервера дошли только его части",
+            "Drops the original packet so that only its pieces reach the server",
+        ),
+        "send" => crate::i18n::tr(
+            en,
+            "Отправляет копию пакета, при необходимости изменённую",
+            "Sends a copy of the packet, changed when needed",
+        ),
         "oob" => crate::i18n::tr(
             en,
             "Отправляет байт внеполосных (urgent) данных",
@@ -188,7 +198,9 @@ mod tests {
         assert!(describe("--lua-desync=zzz", true)[0].contains("zzz"));
     }
 
-    const TECHNIQUES: [&str; 16] = [
+    const TECHNIQUES: [&str; 18] = [
+        "drop",
+        "send",
         "fake",
         "multisplit",
         "multidisorder",
@@ -278,5 +290,38 @@ mod tests {
         let two = describe("--lua-desync=fake:badsum:badseq", true);
         assert!(two[0].contains("; "), "{two:?}");
         assert!(describe("", true).is_empty());
+    }
+
+    #[test]
+    fn s2_10_every_sweep_strategy_has_a_description_in_both_languages() {
+        for level in 0..4 {
+            let all: Vec<String> = crate::sweep::tls_candidates(level)
+                .into_iter()
+                .chain(crate::sweep::quic_candidates(level))
+                .collect();
+            for args in all {
+                let (ru, en) = (describe(&args, false), describe(&args, true));
+                assert!(!ru.is_empty() && !en.is_empty(), "{args}");
+                assert_eq!(ru.len(), en.len(), "{args}");
+                for (a, b) in ru.iter().zip(&en) {
+                    assert!(!a.trim().is_empty() && !b.trim().is_empty(), "{args}");
+                    assert_ne!(a, b, "{args}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn s2_10_no_description_falls_back_to_a_bare_technique_name() {
+        for level in 0..4 {
+            for args in crate::sweep::tls_candidates(level)
+                .into_iter()
+                .chain(crate::sweep::quic_candidates(level))
+            {
+                for line in describe(&args, true) {
+                    assert!(!line.starts_with("Technique \""), "{args}: {line}");
+                }
+            }
+        }
     }
 }
