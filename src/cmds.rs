@@ -537,10 +537,14 @@ Write-Output "installed=$e;conf=$c;service=$st;version=$v"
 
 pub const REPO: &str = "FlexEbat/zapret2-easy";
 
+/// The most sites one check run tests.
+pub const MAX_CHECK: usize = 16;
+
 /// Checks site availability with curl.exe (present in Windows 10 and 11).
 pub fn site_check(domains: &[String]) -> String {
     let list = domains
         .iter()
+        .take(MAX_CHECK)
         .map(|d| ps_quote(d))
         .collect::<Vec<_>>()
         .join(", ");
@@ -559,6 +563,55 @@ foreach ($d in $domains) {
     )
 }
 
+/// The application log as it goes into the report: a line that looks like it holds a secret
+/// (a token, a password, a private key or a long random string) is replaced by a marker.
+pub fn report_log(lines: &[String]) -> String {
+    lines
+        .iter()
+        .map(|l| {
+            if looks_secret(l) {
+                "[line removed: it may hold a secret]"
+            } else {
+                l.as_str()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn looks_secret(line: &str) -> bool {
+    let low = line.to_lowercase();
+    const WORDS: [&str; 12] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "secret",
+        "token",
+        "api_key",
+        "api-key",
+        "apikey",
+        "authorization",
+        "private key",
+        "github_pat_",
+        "ghp_",
+    ];
+    if WORDS.iter().any(|w| low.contains(w))
+        || low.contains("ssh-rsa")
+        || low.contains("ssh-ed25519")
+        || low.contains("begin openssh")
+    {
+        return true;
+    }
+    // A long unbroken run of letters and digits with both kinds: a key or a token. Paths and
+    // addresses are cut at `/` and `.`, so they do not count.
+    line.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '=' | '_' | '-')))
+        .any(|w| {
+            w.len() >= 32
+                && w.bytes().any(|b| b.is_ascii_digit())
+                && w.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+}
+
 /// Collects diagnostics into a file in Documents. The application log is read from `log_file`.
 pub fn diagnostics(s: &AppSettings, log_file: &str) -> String {
     script(
@@ -566,7 +619,7 @@ pub fn diagnostics(s: &AppSettings, log_file: &str) -> String {
 $sb = New-Object System.Text.StringBuilder
 function Add([string]$t) { [void]$sb.AppendLine($t) }
 function Section([string]$t) { Add ''; Add ('== ' + $t) }
-Add 'zapret2-easy __VER__'
+Add 'zapret2-easy __VER__ (settings schema __SCHEMA__)'
 Add (Get-Date -Format 's')
 Section 'Windows'
 $os = Get-CimInstance Win32_OperatingSystem
@@ -593,6 +646,7 @@ Set-Content -Path $out -Value $sb.ToString() -Encoding UTF8
 Write-Host ('DIAG|' + $out)
 "#
         .replace("__VER__", env!("CARGO_PKG_VERSION"))
+        .replace("__SCHEMA__", &crate::model::storage::SCHEMA.to_string())
         .replace("__EXE__", &ps_quote(&winws_exe(s)))
         .replace("__CONF__", &ps_quote(&conf_path(s)))
         .replace("__HOSTS__", &ps_quote(&hosts_path(s)))
@@ -1718,5 +1772,203 @@ mod slice3_tests {
         let script = service_start();
         assert!(script.contains("Start-Service -Name 'winws2'"));
         assert!(!script.contains("Set-Service") && !script.contains("Stop-Service"));
+    }
+}
+
+#[cfg(test)]
+mod slice4_tests {
+    use super::*;
+
+    fn pos(text: &str, needle: &str) -> usize {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is missing"))
+    }
+
+    fn sites(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("site{i}.example")).collect()
+    }
+
+    // ------------------------------------------------------------------ S4.1
+
+    #[test]
+    fn s4_1_the_check_script_prints_one_check_line_per_site() {
+        let script = site_check(&sites(3));
+        assert!(script.contains(
+            r#"Write-Host ("CHECK|{0}|{1}|{2}|{3}" -f $d, $ok, $sw.ElapsedMilliseconds, $code)"#
+        ));
+        assert_eq!(
+            script.matches("Write-Host (\"CHECK|").count(),
+            1,
+            "one print inside one loop"
+        );
+        assert!(script.contains("foreach ($d in $domains)"));
+        for d in sites(3) {
+            assert!(script.contains(&format!("'{d}'")));
+        }
+    }
+
+    #[test]
+    fn s4_1_the_fields_are_the_domain_a_zero_or_one_the_milliseconds_and_the_status() {
+        let script = site_check(&sites(1));
+        assert!(script.contains("$ok = if ($exit -eq 0) { 1 } else { 0 }"));
+        assert!(script.contains("-w '%{http_code}'"));
+        assert!(script.contains("--connect-timeout 5 -m 10"));
+    }
+
+    #[test]
+    fn s4_1_a_run_checks_at_most_16_sites() {
+        assert_eq!(MAX_CHECK, 16);
+        let script = site_check(&sites(40));
+        assert_eq!(script.matches(".example'").count(), 16);
+        assert!(script.contains("'site15.example'") && !script.contains("'site16.example'"));
+        let few = site_check(&sites(2));
+        assert_eq!(few.matches(".example'").count(), 2);
+        assert_eq!(site_check(&[]).matches(".example'").count(), 0);
+    }
+
+    // ------------------------------------------------------------------ S4.4
+
+    #[test]
+    fn s4_4_the_report_names_every_required_item() {
+        let script = diagnostics(&AppSettings::default(), "C:\\log.txt");
+        for needle in [
+            "zapret2-easy ",
+            "settings schema ",
+            "$os.Caption + ' ' + $os.Version + ' build ' + $os.BuildNumber",
+            "Add ('Administrator: ' + $adm)",
+            "sc.exe query winws2",
+            "sc.exe query windivert",
+            "Get-Process winws2",
+            "winws2.exe sha256 ' + (Get-FileHash $exe).Hash",
+            "Section 'guide.conf'",
+            "Measure-Object).Count",
+            "Section 'Application log'",
+        ] {
+            assert!(script.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn s4_4_the_report_carries_the_program_and_schema_versions() {
+        let script = diagnostics(&AppSettings::default(), "C:\\log.txt");
+        assert!(script.contains(&format!(
+            "zapret2-easy {} (settings schema {})",
+            env!("CARGO_PKG_VERSION"),
+            crate::model::storage::SCHEMA
+        )));
+    }
+
+    // ------------------------------------------------------------------ S4.5
+
+    const SENTINEL: &str = "SENTINEL-7f3a9c";
+
+    fn loud_settings() -> AppSettings {
+        let mut s = AppSettings {
+            ow_host: format!("{SENTINEL}-host"),
+            ow_port: format!("{SENTINEL}-port"),
+            ow_lan: format!("{SENTINEL}-lan"),
+            ow_version: format!("{SENTINEL}-version"),
+            list_src: format!("https://{SENTINEL}.example/list.txt"),
+            cfg_path: format!("C:\\{SENTINEL}\\cfg.json"),
+            domains: format!("{SENTINEL}.example"),
+            ..AppSettings::default()
+        };
+        let l = s.legacy_mut();
+        l.tls_strategy = format!("--{SENTINEL}-tls");
+        l.quic_strategy = format!("--{SENTINEL}-quic");
+        l.hosts = format!("{SENTINEL}-hosts.example");
+        s
+    }
+
+    #[test]
+    fn s4_5_no_setting_value_reaches_the_generated_script() {
+        let script = diagnostics(&loud_settings(), "C:\\temp\\log.txt");
+        assert!(!script.contains(SENTINEL));
+    }
+
+    #[test]
+    fn s4_5_the_script_reads_no_settings_file_key_or_environment() {
+        let script = diagnostics(&AppSettings::default(), "C:\\log.txt");
+        for forbidden in [
+            "settings.json",
+            ".ssh",
+            "id_rsa",
+            "id_ed25519",
+            "Env:",
+            "Invoke-WebRequest",
+            "Invoke-RestMethod",
+            "Send-MailMessage",
+            "ssh.exe",
+            "Get-Credential",
+        ] {
+            assert!(!script.contains(forbidden), "{forbidden}");
+        }
+    }
+
+    #[test]
+    fn s4_5_log_lines_that_look_secret_are_removed_before_the_report() {
+        let lines: Vec<String> = [
+            "Installed zapret2 v1.0.7",
+            "token=SENTINEL-log-1",
+            "ssh password: SENTINEL-log-2",
+            "Authorization: Bearer SENTINEL-log-3",
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "github_pat_SENTINEL",
+            "ghp_SENTINEL",
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+            "key A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8",
+            "Done",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let report = report_log(&lines);
+        assert!(!report.contains("SENTINEL"), "{report}");
+        assert!(!report.contains("AAAAC3"), "{report}");
+        assert!(report.contains("Installed zapret2 v1.0.7") && report.ends_with("Done"));
+        assert_eq!(report.lines().count(), lines.len());
+    }
+
+    #[test]
+    fn s4_5_ordinary_log_lines_stay() {
+        let lines: Vec<String> = [
+            "youtube.com: reachable, 230 ms",
+            "C:\\zapret2\\binaries\\windows-x86_64\\winws2.exe",
+            "Files verified: 7",
+            "https://github.com/bol-van/zapret2/releases/download/v1.0.7/zapret2-v1.0.7.zip",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(report_log(&lines), lines.join("\n"));
+    }
+
+    // ------------------------------------------------------------------ S4.6
+
+    #[test]
+    fn s4_6_the_report_goes_to_documents_with_a_time_stamp_in_its_name() {
+        let script = diagnostics(&AppSettings::default(), "C:\\log.txt");
+        assert!(script.contains("[Environment]::GetFolderPath('MyDocuments')"));
+        assert!(script.contains(
+            "'zapret2-easy-diagnostics-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt'"
+        ));
+        assert!(
+            pos(&script, "Set-Content -Path $out") < pos(&script, "Write-Host ('DIAG|' + $out)")
+        );
+    }
+
+    #[test]
+    fn s4_6_the_report_is_not_uploaded_anywhere() {
+        let script = diagnostics(&AppSettings::default(), "C:\\log.txt");
+        for forbidden in [
+            "http://",
+            "https://",
+            "Invoke-",
+            "curl",
+            "Start-BitsTransfer",
+            "Net.WebClient",
+        ] {
+            assert!(!script.contains(forbidden), "{forbidden}");
+        }
     }
 }
