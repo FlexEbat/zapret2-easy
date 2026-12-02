@@ -287,3 +287,47 @@ fn s0a_8_pair_check_catches_a_missing_side_and_a_lost_placeholder() {
     assert_ne!(placeholders("Привет {n}"), placeholders("Hi"));
     assert_eq!(placeholders("{b} {a}"), placeholders("{a} {b}"));
 }
+
+#[test]
+fn s5_6_the_release_workflow_publishes_sha256sums_next_to_the_exe() {
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(".github/workflows/build.yml"),
+    )
+    .unwrap();
+    assert!(text.contains("Get-FileHash target/release/zapret2-easy.exe -Algorithm SHA256"));
+    assert!(text.contains("zapret2-easy.exe\" | Set-Content -Path target/release/SHA256SUMS"));
+    let release = &text[text.find("action-gh-release").unwrap()..];
+    assert!(
+        release.contains("target/release/zapret2-easy.exe")
+            && release.contains("target/release/SHA256SUMS")
+    );
+    assert!(
+        text.find("Set-Content -Path target/release/SHA256SUMS")
+            .unwrap()
+            > text.find("assets/app.manifest").unwrap(),
+        "the hash is taken after the manifest is embedded"
+    );
+}
+
+#[test]
+fn s5_6_every_action_in_the_workflows_is_pinned_to_a_commit() {
+    for name in ["ci.yml", "build.yml"] {
+        let text = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".github/workflows")
+                .join(name),
+        )
+        .unwrap();
+        for line in text.lines().filter(|l| {
+            l.trim_start().starts_with("- uses:") || l.trim_start().starts_with("uses:")
+        }) {
+            let spec = line.split("uses:").nth(1).unwrap().trim();
+            let (_, rev) = spec.split_once('@').unwrap_or(("", ""));
+            let rev = rev.split_whitespace().next().unwrap_or("");
+            assert!(
+                rev.len() == 40 && rev.bytes().all(|b| b.is_ascii_hexdigit()),
+                "{name}: {line}"
+            );
+        }
+    }
+}

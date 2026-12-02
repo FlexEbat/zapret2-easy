@@ -12,8 +12,8 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt, clippy
 
@@ -46,13 +46,23 @@ jobs:
             Where-Object { $_.FullName -like '*\x64\*' } | Sort-Object FullName | Select-Object -Last 1
           & $mt.FullName -nologo -manifest assets/app.manifest "-outputresource:target/release/zapret2-easy.exe;#1"
 
-      - uses: actions/upload-artifact@v4
+      - name: Checksums
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target/release/zapret2-easy.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  zapret2-easy.exe" | Set-Content -Path target/release/SHA256SUMS -Encoding ascii
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zapret2-easy-windows-x64
-          path: target/release/zapret2-easy.exe
+          path: |
+            target/release/zapret2-easy.exe
+            target/release/SHA256SUMS
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          files: target/release/zapret2-easy.exe
+          files: |
+            target/release/zapret2-easy.exe
+            target/release/SHA256SUMS
