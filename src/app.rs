@@ -53,9 +53,11 @@ pub struct App {
     pub(crate) tray: Option<Tray>,
     pub(crate) quit: bool,
     pub(crate) applied_light: bool,
+    applied_en: bool,
     pub(crate) check_cur: Vec<CheckRow>,
     pub(crate) check_prev: Vec<CheckRow>,
-    pub(crate) update_info: Option<(String, String)>,
+    /// The new version found by the last check: tag, program address, `SHA256SUMS` address.
+    pub(crate) update_info: Option<(String, String, String)>,
     pub(crate) update_msg: String,
     pub(crate) list_buf: Vec<String>,
     pub(crate) diag_path: Option<String>,
@@ -86,23 +88,25 @@ pub(crate) fn folder_error(code: ErrorCode, en: bool) -> String {
     )
 }
 
-pub(crate) fn newer(tag: &str, cur: &str) -> bool {
-    let v = |s: &str| -> Vec<u32> {
-        s.trim_start_matches('v')
-            .split('.')
-            .map(|x| x.parse().unwrap_or(0))
-            .collect()
-    };
-    v(tag) > v(cur)
-}
-
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let loaded = storage::load(&storage::data_dir());
-        let (s, cfg, save_blocked, too_new) = match loaded {
-            Ok((s, cfg)) => (s, cfg, false, None),
-            Err(LoadError::TooNew(v)) => (AppSettings::default(), Config::default(), true, Some(v)),
-            Err(_) => (AppSettings::default(), Config::default(), false, None),
+        let (s, cfg, save_blocked, too_new, reset) = match loaded {
+            Ok(l) => (l.app, l.cfg, false, None, l.reset),
+            Err(LoadError::TooNew(v)) => (
+                AppSettings::default(),
+                Config::default(),
+                true,
+                Some(v),
+                Vec::new(),
+            ),
+            Err(_) => (
+                AppSettings::default(),
+                Config::default(),
+                false,
+                None,
+                Vec::new(),
+            ),
         };
         theme::apply(&cc.egui_ctx, s.light);
         let tray = if s.tray {
@@ -112,6 +116,7 @@ impl App {
         };
         let mut app = Self {
             applied_light: s.light,
+            applied_en: s.en,
             s,
             cfg,
             save_blocked,
@@ -147,6 +152,17 @@ impl App {
                 "Ready. Pick a step on the left"
             ),
         );
+        for name in reset {
+            let msg = format!(
+                "{} {name}",
+                t!(
+                    app.s,
+                    "В файле настроек недопустимое значение, взято значение по умолчанию:",
+                    "The settings file has an invalid value, the default is used for:"
+                )
+            );
+            app.push(Kind::Err, msg);
+        }
         if let Some(v) = too_new {
             let msg = format!(
                 "{} {v}",
@@ -265,6 +281,7 @@ impl App {
                         let mut it = rest.split('|');
                         let tag = it.next().unwrap_or("none").to_string();
                         let url = it.next().unwrap_or("").to_string();
+                        let sums = it.next().unwrap_or("").to_string();
                         let cur = env!("CARGO_PKG_VERSION");
                         self.update_info = None;
                         self.update_msg = if tag == "none" {
@@ -274,8 +291,11 @@ impl App {
                                 "No releases on GitHub yet"
                             )
                             .into()
-                        } else if newer(&tag, cur) && !url.is_empty() {
-                            self.update_info = Some((tag.clone(), url));
+                        } else if cmds::version_newer(&tag, cur)
+                            && !url.is_empty()
+                            && !sums.is_empty()
+                        {
+                            self.update_info = Some((tag.clone(), url, sums));
                             format!(
                                 "{} {tag}",
                                 t!(self.s, "Доступна версия", "New version available:")
@@ -617,6 +637,11 @@ impl eframe::App for App {
         if self.s.light != self.applied_light {
             theme::apply(ctx, self.s.light);
             self.applied_light = self.s.light;
+            self.persist();
+        }
+        if self.s.en != self.applied_en {
+            self.applied_en = self.s.en;
+            self.persist();
         }
         self.drain(ctx);
 

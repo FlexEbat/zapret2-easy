@@ -64,19 +64,31 @@ pub fn data_dir() -> PathBuf {
     base.join("zapret2-easy")
 }
 
+/// What a successful read gives: the settings, the configuration and the names of the settings
+/// whose value in the file was not valid and was replaced by the default.
+#[derive(Debug)]
+pub struct Loaded {
+    pub app: AppSettings,
+    pub cfg: Config,
+    pub reset: Vec<String>,
+}
+
 /// Reads and migrates the file in `dir`. A missing file gives the defaults. Nothing is written.
-pub fn load(dir: &Path) -> Result<(AppSettings, Config), LoadError> {
+pub fn load(dir: &Path) -> Result<Loaded, LoadError> {
     match fs::read_to_string(dir.join(FILE)) {
-        Ok(text) => parse(&text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Ok((AppSettings::default(), Config::default()))
-        }
+        Ok(text) => parse_report(&text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Loaded {
+            app: AppSettings::default(),
+            cfg: Config::default(),
+            reset: Vec::new(),
+        }),
         Err(e) => Err(LoadError::Io(e.to_string())),
     }
 }
 
-/// Parses the text of a settings file of any known schema.
-pub fn parse(text: &str) -> Result<(AppSettings, Config), LoadError> {
+/// Parses the text of a settings file of any known schema; a value that is not valid for its
+/// setting is replaced by the default and named in `reset`.
+pub fn parse_report(text: &str) -> Result<Loaded, LoadError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| LoadError::Damaged(e.to_string()))?;
     if !value.is_object() {
@@ -89,11 +101,66 @@ pub fn parse(text: &str) -> Result<(AppSettings, Config), LoadError> {
         return Err(LoadError::TooNew(schema));
     }
     if schema == 1 {
-        return migrate_v1(value);
+        let (app, cfg) = migrate_v1(value)?;
+        return Ok(Loaded {
+            app,
+            cfg,
+            reset: Vec::new(),
+        });
     }
-    let file: FileIn =
-        serde_json::from_value(value).map_err(|e| LoadError::Damaged(e.to_string()))?;
-    Ok((file.app, file.config))
+    let config = value
+        .get("config")
+        .cloned()
+        .unwrap_or(serde_json::Value::Object(Default::default()));
+    let cfg: Config =
+        serde_json::from_value(config).map_err(|e| LoadError::Damaged(e.to_string()))?;
+    let app_value = value
+        .get("app")
+        .cloned()
+        .ok_or_else(|| LoadError::Damaged("the `app` part is missing".into()))?;
+    let (app, reset) = lenient_app(&app_value)?;
+    Ok(Loaded { app, cfg, reset })
+}
+
+/// Builds the settings field by field: a field with a value of the wrong type or outside its
+/// range keeps its default and is named in the second result.
+fn lenient_app(value: &serde_json::Value) -> Result<(AppSettings, Vec<String>), LoadError> {
+    let given = value
+        .as_object()
+        .ok_or_else(|| LoadError::Damaged("`app` must be an object".into()))?;
+    let mut merged = serde_json::to_value(AppSettings::default())
+        .map_err(|e| LoadError::Damaged(e.to_string()))?;
+    let mut reset = Vec::new();
+    for (key, field) in given {
+        let Some(slot) = merged.as_object_mut().filter(|m| m.contains_key(key)) else {
+            continue;
+        };
+        let before = slot.insert(key.clone(), field.clone());
+        let candidate = serde_json::from_value::<AppSettings>(merged.clone())
+            .ok()
+            .filter(|a| in_range(a, key));
+        if candidate.is_none() {
+            reset.push(key.clone());
+            if let (Some(old), Some(map)) = (before, merged.as_object_mut()) {
+                map.insert(key.clone(), old);
+            }
+        }
+    }
+    let app = serde_json::from_value(merged).map_err(|e| LoadError::Damaged(e.to_string()))?;
+    Ok((app, reset))
+}
+
+/// Range rules of the settings that a type alone cannot give.
+fn in_range(app: &AppSettings, key: &str) -> bool {
+    match key {
+        "scan_level" => app.scan_level < crate::settings::SCAN_KEYS.len(),
+        _ => true,
+    }
+}
+
+/// Reads a settings file of any schema and drops the report of replaced values.
+pub fn parse(text: &str) -> Result<(AppSettings, Config), LoadError> {
+    parse_report(text).map(|l| (l.app, l.cfg))
 }
 
 fn migrate_v1(value: serde_json::Value) -> Result<(AppSettings, Config), LoadError> {
@@ -166,12 +233,87 @@ pub fn export_to(path: &str, app: &AppSettings, cfg: &Config) -> Result<(), Stri
     fs::write(path, json).map_err(|e| e.to_string())
 }
 
-pub fn import_from(path: &str) -> Result<(AppSettings, Config), String> {
-    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-    parse(&text).map_err(|e| match e {
-        LoadError::TooNew(v) => format!("schema {v}"),
-        LoadError::Damaged(m) | LoadError::Io(m) => m,
+/// Why an import was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ImportError {
+    Unreadable(String),
+    TooNew(u64),
+    Invalid(String),
+    /// A value holds a control character; the field path is given.
+    ControlCharacter(String),
+}
+
+impl ImportError {
+    /// The reason in plain words, for the log.
+    pub fn describe(&self, en: bool) -> String {
+        match self {
+            ImportError::Unreadable(e) => format!(
+                "{}: {e}",
+                crate::i18n::tr(en, "файл не читается", "the file cannot be read")
+            ),
+            ImportError::TooNew(v) => format!(
+                "{} {v}",
+                crate::i18n::tr(
+                    en,
+                    "файл создан более новой версией программы, схема",
+                    "the file was written by a newer program version, schema"
+                )
+            ),
+            ImportError::Invalid(e) => format!(
+                "{}: {e}",
+                crate::i18n::tr(
+                    en,
+                    "файл настроек повреждён",
+                    "the settings file is damaged"
+                )
+            ),
+            ImportError::ControlCharacter(p) => format!(
+                "{} {p}",
+                crate::i18n::tr(
+                    en,
+                    "в файле управляющий символ в значении",
+                    "the file has a control character in the value"
+                )
+            ),
+        }
+    }
+}
+
+/// The path of the first string with a control character other than a line break or a tab.
+fn find_control_character(value: &serde_json::Value, path: &str) -> Option<String> {
+    match value {
+        serde_json::Value::String(s) => s
+            .chars()
+            .any(|c| (c < ' ' && !matches!(c, '\n' | '\r' | '\t')) || c == '\u{7f}')
+            .then(|| path.to_string()),
+        serde_json::Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .find_map(|(i, v)| find_control_character(v, &format!("{path}[{i}]"))),
+        serde_json::Value::Object(map) => map
+            .iter()
+            .find_map(|(k, v)| find_control_character(v, &format!("{path}.{k}"))),
+        _ => None,
+    }
+}
+
+/// Checks an imported file without changing anything: a newer schema, a damaged file and a value
+/// with a control character are refused.
+pub fn check_import(text: &str) -> Result<Loaded, ImportError> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| ImportError::Invalid(e.to_string()))?;
+    if let Some(path) = find_control_character(&value, "") {
+        return Err(ImportError::ControlCharacter(path));
+    }
+    parse_report(text).map_err(|e| match e {
+        LoadError::TooNew(v) => ImportError::TooNew(v),
+        LoadError::Damaged(m) | LoadError::Io(m) => ImportError::Invalid(m),
     })
+}
+
+pub fn import_from(path: &str) -> Result<Loaded, ImportError> {
+    let text = fs::read_to_string(path).map_err(|e| ImportError::Unreadable(e.to_string()))?;
+    check_import(&text)
 }
 
 #[cfg(test)]
@@ -189,14 +331,14 @@ mod tests {
     #[test]
     fn s0a_4_new_directory_gets_schema_2_after_first_save() {
         let dir = temp_dir("fresh");
-        let (app, cfg) = load(&dir).unwrap();
+        let Loaded { app, cfg, .. } = load(&dir).unwrap();
         assert_eq!(app, AppSettings::default());
         assert!(!dir.join(FILE).exists());
         save(&dir, &app, &cfg).unwrap();
         let text = fs::read_to_string(dir.join(FILE)).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["schema"], 2);
-        assert_eq!(load(&dir).unwrap().0, AppSettings::default());
+        assert_eq!(load(&dir).unwrap().app, AppSettings::default());
     }
 
     #[test]
@@ -262,9 +404,9 @@ mod tests {
             include_str!("../../tests/fixtures/old-settings/v0.3.0.json"),
         )
         .unwrap();
-        let (app, cfg) = load(&dir).unwrap();
+        let Loaded { app, cfg, .. } = load(&dir).unwrap();
         save(&dir, &app, &cfg).unwrap();
-        assert_eq!(load(&dir).unwrap().0, app);
+        assert_eq!(load(&dir).unwrap().app, app);
         assert!(dir.join(BACKUP).exists());
     }
 
@@ -283,13 +425,7 @@ mod tests {
     #[test]
     fn s0a_4_damaged_file_is_an_error_not_a_panic() {
         let dir = temp_dir("damaged");
-        for text in [
-            "",
-            "{",
-            "[]",
-            r#"{"schema": 2}"#,
-            r#"{"schema": 2, "app": {"en": "yes"}}"#,
-        ] {
+        for text in ["", "{", "[]", r#"{"schema": 2}"#] {
             fs::write(dir.join(FILE), text).unwrap();
             assert!(matches!(load(&dir), Err(LoadError::Damaged(_))), "{text:?}");
         }
@@ -307,7 +443,7 @@ mod tests {
             ..Config::default()
         };
         save(&dir, &AppSettings::default(), &cfg).unwrap();
-        assert_eq!(load(&dir).unwrap().1, cfg);
+        assert_eq!(load(&dir).unwrap().cfg, cfg);
     }
 
     #[test]
@@ -329,7 +465,7 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before);
         assert!(!dir.join(TEMP).exists());
-        assert_eq!(load(&dir).unwrap().0.install_dir, "C:\\first");
+        assert_eq!(load(&dir).unwrap().app.install_dir, "C:\\first");
     }
 
     #[test]
@@ -378,7 +514,190 @@ mod tests {
             ..AppSettings::default()
         };
         export_to(&path, &app, &Config::default()).unwrap();
-        assert_eq!(import_from(&path).unwrap().0, app);
+        assert_eq!(import_from(&path).unwrap().app, app);
         assert!(import_from(&dir.join("missing.json").to_string_lossy()).is_err());
+    }
+
+    fn app_json(fields: &str) -> String {
+        format!(r#"{{"schema": 2, "app": {{{fields}}}, "config": {{}}}}"#)
+    }
+
+    // ------------------------------------------------------------------ S5.1
+
+    #[test]
+    fn s5_1_language_and_theme_are_saved_and_read_back() {
+        let dir = temp_dir("langtheme");
+        let app = AppSettings {
+            en: true,
+            light: true,
+            ..AppSettings::default()
+        };
+        save(&dir, &app, &Config::default()).unwrap();
+        let back = load(&dir).unwrap();
+        assert!(back.app.en && back.app.light && back.reset.is_empty());
+    }
+
+    #[test]
+    fn s5_1_an_unknown_value_falls_back_to_the_default_and_is_reported() {
+        let text = app_json(
+            r#""en": "yes", "light": true, "level": "wizard", "scan_level": 99, "install_dir": "D:\\z", "tray": 5"#,
+        );
+        let loaded = parse_report(&text).unwrap();
+        let defaults = AppSettings::default();
+        assert_eq!(loaded.app.en, defaults.en);
+        assert_eq!(loaded.app.level, defaults.level);
+        assert_eq!(loaded.app.scan_level, defaults.scan_level);
+        assert_eq!(loaded.app.tray, defaults.tray);
+        assert!(
+            loaded.app.light,
+            "a valid value next to the broken ones is kept"
+        );
+        assert_eq!(loaded.app.install_dir, "D:\\z");
+        let mut reset = loaded.reset.clone();
+        reset.sort();
+        assert_eq!(reset, ["en", "level", "scan_level", "tray"]);
+    }
+
+    #[test]
+    fn s5_1_valid_values_and_unknown_field_names_report_nothing() {
+        let text = app_json(
+            r#""en": true, "level": "expert", "scan_level": 3, "from_the_future": [1, 2]"#,
+        );
+        let loaded = parse_report(&text).unwrap();
+        assert!(loaded.reset.is_empty());
+        assert!(loaded.app.en && loaded.app.scan_level == 3);
+        assert_eq!(loaded.app.level, crate::settings::ScreenLevel::Expert);
+    }
+
+    #[test]
+    fn s5_1_a_file_whose_app_part_is_missing_or_not_an_object_is_damaged() {
+        for text in [
+            r#"{"schema": 2}"#,
+            r#"{"schema": 2, "app": 5}"#,
+            r#"{"schema": 2, "app": []}"#,
+        ] {
+            assert!(
+                matches!(parse_report(text), Err(LoadError::Damaged(_))),
+                "{text}"
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------ S5.2
+
+    #[test]
+    fn s5_2_a_newer_schema_is_refused() {
+        assert_eq!(
+            check_import(r#"{"schema": 3, "app": {}}"#).unwrap_err(),
+            ImportError::TooNew(3)
+        );
+        assert_eq!(
+            check_import(r#"{"schema": 99, "app": {}}"#).unwrap_err(),
+            ImportError::TooNew(99)
+        );
+    }
+
+    #[test]
+    fn s5_2_an_invalid_file_is_refused() {
+        for text in [
+            "",
+            "{",
+            "[]",
+            "null",
+            "42",
+            r#"{"schema": 2}"#,
+            r#"{"schema": 2, "app": {}, "config": 7}"#,
+        ] {
+            assert!(
+                matches!(check_import(text), Err(ImportError::Invalid(_))),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn s5_2_a_control_character_in_any_value_is_refused_with_its_path() {
+        for (fields, path) in [
+            (r#""install_dir": "C:\\z\u0007""#, ".app.install_dir"),
+            (r#""ow_host": "a\u0000b""#, ".app.ow_host"),
+            (r#""cfg_path": "x\u007fy""#, ".app.cfg_path"),
+            (
+                r#""legacy": {"tls_extra": [{"args": "a\u001bb", "hosts": ""}]}"#,
+                ".app.legacy.tls_extra[0].args",
+            ),
+        ] {
+            assert_eq!(
+                check_import(&app_json(fields)).unwrap_err(),
+                ImportError::ControlCharacter(path.to_string()),
+                "{fields}"
+            );
+        }
+        let in_config = r#"{"schema": 2, "app": {}, "config": {"lua_init": ["a\u0001"]}}"#;
+        assert_eq!(
+            check_import(in_config).unwrap_err(),
+            ImportError::ControlCharacter(".config.lua_init[0]".into())
+        );
+    }
+
+    #[test]
+    fn s5_2_line_breaks_and_tabs_in_lists_are_fine() {
+        let text = app_json(r#""domains": "a.example\nb.example\r\n\tc.example""#);
+        let loaded = check_import(&text).unwrap();
+        assert_eq!(loaded.app.domains, "a.example\nb.example\r\n\tc.example");
+    }
+
+    #[test]
+    fn s5_2_a_refused_import_changes_no_file() {
+        let dir = temp_dir("import-refused");
+        let path = dir.join("in.json");
+        let bad = r#"{"schema": 9, "app": {}}"#;
+        fs::write(&path, bad).unwrap();
+        save(&dir, &AppSettings::default(), &Config::default()).unwrap();
+        let before = fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(
+            import_from(&path.to_string_lossy()).unwrap_err(),
+            ImportError::TooNew(9)
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), bad);
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), before);
+    }
+
+    #[test]
+    fn s5_2_a_missing_file_is_unreadable() {
+        let path = temp_dir("import-missing").join("nope.json");
+        assert!(matches!(
+            import_from(&path.to_string_lossy()),
+            Err(ImportError::Unreadable(_))
+        ));
+    }
+
+    #[test]
+    fn s5_2_export_then_import_gives_the_same_settings() {
+        let dir = temp_dir("export-import");
+        let path = dir.join("out.json").to_string_lossy().into_owned();
+        let app = AppSettings {
+            install_dir: "E:\\z2".into(),
+            en: true,
+            scan_level: 2,
+            ..AppSettings::default()
+        };
+        export_to(&path, &app, &Config::default()).unwrap();
+        let loaded = import_from(&path).unwrap();
+        assert_eq!(loaded.app, app);
+        assert!(loaded.reset.is_empty());
+    }
+
+    #[test]
+    fn s5_2_every_refusal_has_a_text_in_both_languages() {
+        let all = [
+            ImportError::Unreadable("x".into()),
+            ImportError::TooNew(3),
+            ImportError::Invalid("x".into()),
+            ImportError::ControlCharacter(".app.x".into()),
+        ];
+        for e in all {
+            let (ru, en) = (e.describe(false), e.describe(true));
+            assert_ne!(ru, en, "{e:?}");
+        }
     }
 }

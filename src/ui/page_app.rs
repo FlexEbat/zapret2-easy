@@ -78,23 +78,36 @@ impl App {
                 if btn(ui, t!(self.s, "Импорт", "Import"), false, true) {
                     let path = self.s.cfg_path.clone();
                     match storage::import_from(&path) {
-                        Ok((mut imported, cfg)) => {
+                        Ok(loaded) => {
+                            let mut imported = loaded.app;
                             imported.cfg_path = path;
                             self.s = imported;
-                            self.cfg = cfg;
+                            self.cfg = loaded.cfg;
                             self.persist();
+                            for name in loaded.reset {
+                                let text = format!(
+                                    "{} {name}",
+                                    t!(
+                                        self.s,
+                                        "Недопустимое значение, взято значение по умолчанию:",
+                                        "Invalid value, the default is used for:"
+                                    )
+                                );
+                                self.push(Kind::Err, text);
+                            }
                             self.push(
                                 Kind::Ok,
                                 t!(self.s, "Настройки загружены", "Settings imported"),
                             );
                         }
-                        Err(e) => self.push(
-                            Kind::Err,
-                            format!(
-                                "{} {e}",
-                                t!(self.s, "Не удалось импортировать:", "Import failed:")
-                            ),
-                        ),
+                        Err(e) => {
+                            let text = format!(
+                                "{} {}",
+                                t!(self.s, "Не удалось импортировать:", "Import failed:"),
+                                e.describe(self.s.en)
+                            );
+                            self.push(Kind::Err, text);
+                        }
                     }
                 }
             });
@@ -159,7 +172,7 @@ impl App {
                 ) {
                     self.start(Task::SelfCheck, cmds::self_check(), ctx);
                 }
-                if let Some((tag, url)) = self.update_info.clone() {
+                if let Some((tag, url, sums)) = self.update_info.clone() {
                     if btn(
                         ui,
                         &format!(
@@ -174,9 +187,18 @@ impl App {
                         self.win_free(),
                     ) {
                         if let Ok(exe) = std::env::current_exe() {
-                            let sc =
-                                cmds::self_update(&url, &exe.to_string_lossy(), std::process::id());
-                            self.start(Task::SelfUpdate, sc, ctx);
+                            let sc = cmds::self_update(&url, &sums, &exe.to_string_lossy(), std::process::id());
+                            match sc {
+                                Ok(sc) => self.start(Task::SelfUpdate, sc, ctx),
+                                Err(_) => {
+                                    let text = t!(
+                                        self.s,
+                                        "Адрес обновления не из релизов этой программы, обновление отменено",
+                                        "The update address is not a release of this program, the update was cancelled"
+                                    );
+                                    self.push(Kind::Err, text.to_string());
+                                }
+                            }
                         }
                     }
                 }
