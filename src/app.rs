@@ -243,7 +243,10 @@ impl App {
                     }
                 }
                 Msg::Line(Task::SiteCheck, line) => {
-                    if let Some((d, ok, ms)) = parse::parse_check(&line) {
+                    if let Some(parse::CheckLine {
+                        domain: d, ok, ms, ..
+                    }) = parse::parse_check(&line)
+                    {
                         let text = if ok {
                             format!(
                                 "{d}: {} {ms} {}",

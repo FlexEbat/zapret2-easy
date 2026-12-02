@@ -120,12 +120,8 @@ impl App {
                     self.win_free(),
                 ) {
                     let log_file = std::env::temp_dir().join("zapret2-easy-applog.txt");
-                    let text = self
-                        .log
-                        .iter()
-                        .map(|l| l.1.clone())
-                        .collect::<Vec<_>>()
-                        .join("\n");
+                    let lines: Vec<String> = self.log.iter().map(|l| l.1.clone()).collect();
+                    let text = cmds::report_log(&lines);
                     let _ = std::fs::write(&log_file, text);
                     let sc = cmds::diagnostics(&self.s, &log_file.to_string_lossy());
                     self.start(Task::Diagnostics, sc, ctx);

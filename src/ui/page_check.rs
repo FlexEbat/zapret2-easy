@@ -63,29 +63,15 @@ impl App {
                     dot(ui, if *ok { p.ok } else { p.err });
                     ui.label(RichText::new(d).color(p.text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let prev = self.check_prev.iter().find(|r| &r.0 == d);
-                        if let Some((_, pok, _)) = prev {
-                            caption(
-                                ui,
-                                &format!(
-                                    "{}: {}",
-                                    t!(self.s, "раньше", "before"),
-                                    if *pok {
-                                        t!(self.s, "открывался", "opened")
-                                    } else {
-                                        t!(self.s, "не открывался", "failed")
-                                    }
-                                ),
-                            );
+                        let prev = self
+                            .check_prev
+                            .iter()
+                            .find(|r| &r.0 == d)
+                            .map(|r| (r.1, r.2));
+                        if let Some(text) = crate::parse::previous_text(prev, self.s.en) {
+                            caption(ui, &text);
                         }
-                        caption(
-                            ui,
-                            &if *ok {
-                                format!("{ms} {}", t!(self.s, "мс", "ms"))
-                            } else {
-                                t!(self.s, "не открывается", "unreachable").to_string()
-                            },
-                        );
+                        caption(ui, &crate::parse::site_time_text(*ok, *ms, self.s.en));
                     });
                 });
             }
@@ -106,7 +92,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if btn(ui, t!(self.s, "Повторить подбор стратегии", "Search for a strategy again"), true, true) {
-                        self.s.domains = failed.join("\n");
+                        self.s.domains = crate::parse::unreachable_list(&self.check_cur);
                         self.page = Page::Strategy;
                     }
                     caption(ui, t!(self.s, "В подбор попадут недоступные домены. Провайдер мог изменить фильтрацию", "Unreachable domains will go into the sweep. Your ISP may have changed filtering"));
