@@ -661,7 +661,9 @@ pub fn self_check() -> String {
   $r = Invoke-RestMethod -UseBasicParsing -Headers @{ 'User-Agent' = 'zapret2-easy' } -Uri 'https://api.github.com/repos/__REPO__/releases/latest'
   $a = $r.assets | Where-Object { $_.name -eq 'zapret2-easy.exe' } | Select-Object -First 1
   $url = if ($a) { $a.browser_download_url } else { '' }
-  Write-Host ('LATEST|' + $r.tag_name + '|' + $url)
+  $s = $r.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
+  $sums = if ($s) { $s.browser_download_url } else { '' }
+  Write-Host ('LATEST|' + $r.tag_name + '|' + $url + '|' + $sums)
 } catch {
   Write-Host 'LATEST|none|'
 }
@@ -670,26 +672,98 @@ pub fn self_check() -> String {
     )
 }
 
-/// Downloads the new version next to the current exe and restarts the program after exit.
-pub fn self_update(url: &str, exe: &str, pid: u32) -> String {
+/// Where every update file must come from: the releases of the program's own repository.
+pub fn release_prefix() -> String {
+    format!("https://github.com/{REPO}/releases/download/")
+}
+
+/// Compares two version tags by their numeric parts: `v0.10.0` is newer than `v0.9.0`, and
+/// `0.3` equals `0.3.0`. A part without digits counts as 0.
+pub fn version_newer(tag: &str, current: &str) -> bool {
+    let parts = |s: &str| -> Vec<u64> {
+        let mut v: Vec<u64> = s
+            .trim()
+            .trim_start_matches(['v', 'V'])
+            .split('.')
+            .map(|p| {
+                p.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+                    .parse()
+                    .unwrap_or(0)
+            })
+            .collect();
+        while v.last() == Some(&0) {
+            v.pop();
+        }
+        v
+    };
+    parts(tag) > parts(current)
+}
+
+/// Downloads the new version and its `SHA256SUMS` from the program's own release, checks size and
+/// hash, and only then arranges the replacement after this process exits. On any refusal the
+/// downloaded files are removed and the program is not restarted. Both addresses must be release
+/// downloads of this program's repository.
+pub fn self_update(
+    exe_url: &str,
+    sums_url: &str,
+    exe: &str,
+    pid: u32,
+) -> Result<String, ErrorCode> {
+    let prefix = release_prefix();
+    for url in [exe_url, sums_url] {
+        if !url.starts_with(&prefix)
+            || url
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == '\'' || c == '`' || c == '"')
+        {
+            return Err(ErrorCode::BadAddress);
+        }
+    }
     let new = format!("{exe}.new");
+    let sums = format!("{exe}.SHA256SUMS");
     let helper = format!(
         "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; Move-Item -Force -LiteralPath {new} -Destination {exe}; Start-Process -FilePath {exe}",
         new = ps_quote(&new),
         exe = ps_quote(exe),
     );
-    script(
-        &r#"Write-Host 'Downloading the new version'
-Invoke-WebRequest -UseBasicParsing -Uri __URL__ -OutFile __NEW__
-if ((Get-Item __NEW__).Length -lt 100000) { throw 'The update file is corrupted' }
+    Ok(script(
+        &r#"$new = __NEW__
+$sums = __SUMS__
+try {
+  Write-Host 'Downloading the new version'
+  Invoke-WebRequest -UseBasicParsing -Uri __URL__ -OutFile $new
+  Invoke-WebRequest -UseBasicParsing -Uri __SUMS_URL__ -OutFile $sums
+  if ((Get-Item $new).Length -lt __MIN__) { throw 'The update file is corrupted' }
+  $want = $null
+  foreach ($line in Get-Content $sums) {
+    if ($line -match '__SUM_LINE__') {
+      if ([IO.Path]::GetFileName($Matches[2].Trim()) -eq 'zapret2-easy.exe') { $want = $Matches[1].ToLower() }
+    }
+  }
+  if (-not $want) { throw 'The checksum of the update is missing' }
+  if ((Get-FileHash -LiteralPath $new -Algorithm SHA256).Hash.ToLower() -ne $want) { throw 'The update checksum does not match' }
+} catch {
+  Remove-Item -LiteralPath $new, $sums -Force -ErrorAction SilentlyContinue
+  throw
+}
+Remove-Item -LiteralPath $sums -Force -ErrorAction SilentlyContinue
 Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -ArgumentList '-NoProfile', '-Command', __HELPER__
 Write-Host 'RESTART'
 "#
-        .replace("__URL__", &ps_quote(url))
         .replace("__NEW__", &ps_quote(&new))
+        .replace("__SUMS__", &ps_quote(&sums))
+        .replace("__URL__", &ps_quote(exe_url))
+        .replace("__SUMS_URL__", &ps_quote(sums_url))
+        .replace("__MIN__", &MIN_UPDATE_BYTES.to_string())
+        .replace("__SUM_LINE__", SUM_LINE)
         .replace("__HELPER__", &ps_quote(&helper)),
-    )
+    ))
 }
+
+/// An update file smaller than this is refused.
+pub const MIN_UPDATE_BYTES: u64 = 100_000;
 
 /// Downloads a text list of domains from a link.
 pub fn import_url(url: &str) -> String {
@@ -963,7 +1037,13 @@ mod tests {
             update(&s).unwrap().contains(".version") && probe(&s).unwrap().contains("version=")
         );
         assert!(diagnostics(&s, "x.log").contains("DIAG|"));
-        let u = self_update("https://x/y.exe", r"C:\app\z.exe", 42);
+        let u = self_update(
+            &format!("{}v1/zapret2-easy.exe", release_prefix()),
+            &format!("{}v1/SHA256SUMS", release_prefix()),
+            r"C:\app\z.exe",
+            42,
+        )
+        .unwrap();
         assert!(u.contains("Wait-Process -Id 42") && u.contains("RESTART"));
         assert!(ssh_args(&s).contains(&"BatchMode=yes".to_string()));
         assert!(self_check().contains("releases/latest"));
@@ -1012,7 +1092,13 @@ pub(crate) fn powershell_scripts() -> Vec<(&'static str, String)> {
         ("self-check", self_check()),
         (
             "self-update",
-            self_update("https://example.com/a.exe", "C:\\a.exe", 1),
+            self_update(
+                &format!("{}v1/zapret2-easy.exe", release_prefix()),
+                &format!("{}v1/SHA256SUMS", release_prefix()),
+                "C:\\a.exe",
+                1,
+            )
+            .unwrap(),
         ),
         ("import-url", import_url("https://example.com/list.txt")),
     ]
@@ -1969,6 +2055,204 @@ mod slice4_tests {
             "Net.WebClient",
         ] {
             assert!(!script.contains(forbidden), "{forbidden}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod slice5_tests {
+    use super::*;
+
+    fn pos(text: &str, needle: &str) -> usize {
+        text.find(needle)
+            .unwrap_or_else(|| panic!("`{needle}` is missing"))
+    }
+
+    fn urls() -> (String, String) {
+        (
+            format!("{}v1.2.3/zapret2-easy.exe", release_prefix()),
+            format!("{}v1.2.3/SHA256SUMS", release_prefix()),
+        )
+    }
+
+    fn update_script() -> String {
+        let (exe, sums) = urls();
+        self_update(&exe, &sums, "C:\\app\\zapret2-easy.exe", 4242).unwrap()
+    }
+
+    // ------------------------------------------------------------------ S5.3
+
+    #[test]
+    fn s5_3_versions_compare_by_their_numeric_parts() {
+        for (tag, current, newer) in [
+            ("v0.10.0", "0.9.0", true),
+            ("v0.9.0", "0.10.0", false),
+            ("v1.0.0", "0.99.99", true),
+            ("0.3.1", "0.3.0", true),
+            ("v0.3.0", "0.3.0", false),
+            ("v0.3", "0.3.0", false),
+            ("0.3.0.1", "0.3", true),
+            ("v2", "1.9.9", true),
+            ("V1.2.3", "v1.2.3", false),
+            ("v1.2.3-rc1", "1.2.3", false),
+            ("v1.2.4-rc1", "1.2.3", true),
+            ("junk", "0.3.0", false),
+            ("", "0.3.0", false),
+            ("v0.3.0", "", true),
+            ("v10.0.0", "9.9.9", true),
+        ] {
+            assert_eq!(version_newer(tag, current), newer, "{tag} vs {current}");
+        }
+    }
+
+    #[test]
+    fn s5_3_a_version_is_never_newer_than_itself() {
+        for v in ["v0.3.0", "1", "0.10.0", "v1.2.3.4", "x"] {
+            assert!(!version_newer(v, v), "{v}");
+        }
+    }
+
+    // ------------------------------------------------------------------ S5.4
+
+    #[test]
+    fn s5_4_the_program_is_downloaded_next_to_the_running_one() {
+        let script = update_script();
+        assert!(script.contains(r"$new = 'C:\app\zapret2-easy.exe.new'"));
+        assert!(script.contains("-OutFile $new"));
+    }
+
+    #[test]
+    fn s5_4_a_file_under_100000_bytes_is_refused() {
+        assert_eq!(MIN_UPDATE_BYTES, 100_000);
+        let script = update_script();
+        assert!(script.contains(
+            "if ((Get-Item $new).Length -lt 100000) { throw 'The update file is corrupted' }"
+        ));
+    }
+
+    #[test]
+    fn s5_4_the_program_is_replaced_only_after_it_exits() {
+        let script = update_script();
+        assert!(script.contains("Wait-Process -Id 4242"));
+        let helper = pos(&script, "Wait-Process");
+        let mv = pos(&script, "Move-Item -Force -LiteralPath");
+        let start = pos(&script, "Start-Process -FilePath ''C:");
+        assert!(helper < mv && mv < start);
+        assert!(
+            !script[..pos(&script, "-ArgumentList")].contains("Move-Item"),
+            "the move happens only inside the helper"
+        );
+        assert!(script.trim_end().ends_with("Write-Host 'RESTART'"));
+    }
+
+    // ------------------------------------------------------------------ S5.5
+
+    #[test]
+    fn s5_5_the_checksum_file_comes_from_the_same_release() {
+        let (exe, sums) = urls();
+        let script = update_script();
+        assert!(script.contains(&format!("-Uri '{sums}'")));
+        assert!(script.contains(&format!("-Uri '{exe}'")));
+        assert_eq!(
+            exe.rsplit_once('/').unwrap().0,
+            sums.rsplit_once('/').unwrap().0
+        );
+    }
+
+    #[test]
+    fn s5_5_a_missing_or_different_hash_stops_the_update_before_anything_is_replaced() {
+        let script = update_script();
+        let missing = pos(
+            &script,
+            "if (-not $want) { throw 'The checksum of the update is missing' }",
+        );
+        let differs = pos(
+            &script,
+            "-ne $want) { throw 'The update checksum does not match' }",
+        );
+        let helper = pos(&script, "Start-Process -FilePath 'powershell.exe'");
+        assert!(missing < differs && differs < helper);
+        assert!(script.contains("Get-FileHash -LiteralPath $new -Algorithm SHA256"));
+        assert!(script.contains(SUM_LINE));
+        assert!(script.contains("-eq 'zapret2-easy.exe'"));
+    }
+
+    #[test]
+    fn s5_5_a_refusal_removes_the_downloaded_files_and_does_not_restart() {
+        let script = update_script();
+        let catch = pos(&script, "} catch {");
+        let cleanup = pos(
+            &script[catch..],
+            "Remove-Item -LiteralPath $new, $sums -Force",
+        ) + catch;
+        let rethrow = pos(&script[cleanup..], "throw") + cleanup;
+        let after = pos(&script, "Start-Process -FilePath 'powershell.exe'");
+        assert!(catch < cleanup && cleanup < rethrow && rethrow < after);
+        assert_eq!(script.matches("Write-Host 'RESTART'").count(), 1);
+        assert!(pos(&script, "Write-Host 'RESTART'") > after);
+    }
+
+    #[test]
+    fn s5_5_the_checksum_file_is_removed_after_a_good_update_too() {
+        let script = update_script();
+        let ok_path = pos(
+            &script,
+            "Remove-Item -LiteralPath $sums -Force -ErrorAction SilentlyContinue\nStart-Process",
+        );
+        assert!(ok_path > pos(&script, "} catch {"));
+    }
+
+    // ------------------------------------------------------------------ the repository rule
+
+    #[test]
+    fn s5_a_download_address_outside_this_programs_releases_gives_no_script() {
+        let (exe, sums) = urls();
+        let bad_exe = [
+            "https://github.com/other/zapret2-easy/releases/download/v1/zapret2-easy.exe"
+                .to_string(),
+            "https://example.com/zapret2-easy.exe".to_string(),
+            "http://github.com/FlexEbat/zapret2-easy/releases/download/v1/x.exe".to_string(),
+            format!("{exe}'; Remove-Item C:\\ -Recurse #"),
+            format!("{exe} x"),
+            format!("{exe}\n"),
+            String::new(),
+            "https://github.com/FlexEbat/zapret2-easy-evil/releases/download/v1/x.exe".to_string(),
+        ];
+        for bad in bad_exe {
+            assert_eq!(
+                self_update(&bad, &sums, "C:\\a.exe", 1).unwrap_err(),
+                ErrorCode::BadAddress,
+                "{bad:?}"
+            );
+            assert_eq!(
+                self_update(&exe, &bad, "C:\\a.exe", 1).unwrap_err(),
+                ErrorCode::BadAddress,
+                "{bad:?}"
+            );
+        }
+        assert!(self_update(&exe, &sums, "C:\\a.exe", 1).is_ok());
+    }
+
+    #[test]
+    fn s5_the_release_check_asks_for_both_assets_and_only_on_a_button() {
+        let check = self_check();
+        assert!(check.contains(&format!("repos/{REPO}/releases/latest")));
+        assert!(check.contains("-eq 'zapret2-easy.exe'") && check.contains("-eq 'SHA256SUMS'"));
+        assert!(
+            check.contains(r#"Write-Host ('LATEST|' + $r.tag_name + '|' + $url + '|' + $sums)"#)
+        );
+        assert_eq!(REPO, "FlexEbat/zapret2-easy");
+    }
+
+    #[test]
+    fn s5_the_update_scripts_name_no_other_repository() {
+        let (exe, sums) = urls();
+        for script in [
+            self_check(),
+            self_update(&exe, &sums, "C:\\a.exe", 1).unwrap(),
+        ] {
+            assert!(!script.contains("bol-van"));
+            assert!(!script.to_lowercase().contains("zapret-win-bundle"));
         }
     }
 }

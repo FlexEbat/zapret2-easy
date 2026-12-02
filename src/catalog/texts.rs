@@ -127,4 +127,12 @@ pub const SCRIPT: &[Text] = &[
         ru: "Файл обновления повреждён",
         en: "The update file is corrupted",
     },
+    Text {
+        ru: "Нет контрольной суммы обновления",
+        en: "The checksum of the update is missing",
+    },
+    Text {
+        ru: "Контрольная сумма обновления не совпала",
+        en: "The update checksum does not match",
+    },
 ];
