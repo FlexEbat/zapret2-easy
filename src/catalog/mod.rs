@@ -7,6 +7,8 @@ mod lists;
 mod methods;
 mod profile;
 mod router;
+#[cfg(test)]
+pub(crate) mod spec_defs;
 mod texts;
 
 #[cfg(test)]

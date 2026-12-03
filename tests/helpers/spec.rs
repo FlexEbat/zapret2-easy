@@ -1,5 +1,6 @@
 //! Parser of the tables of Appendix B of `tech.md` (section 9, slice 6).
 //! A malformed table row is an error that carries the text of the row.
+#![allow(dead_code)]
 
 /// One row of an Appendix B table.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,4 +137,21 @@ pub fn parse_rows(tech: &str) -> Result<Vec<SpecRow>, String> {
 /// Reads the relation lines of Appendix B.
 pub fn parse_relations(tech: &str) -> Result<Vec<SpecRelation>, String> {
     Ok(appendix_b(tech)?.lines().filter_map(relation).collect())
+}
+
+/// The named lists of B.0.1: `` - `@payload_types` = `a,b,c` ``, as (name without `@`, items).
+pub fn parse_named_lists(tech: &str) -> Result<Vec<(String, Vec<String>)>, String> {
+    let mut out = Vec::new();
+    for line in appendix_b(tech)?.lines() {
+        let Some(body) = line.strip_prefix("- `@") else {
+            continue;
+        };
+        let ticks = backticked(&format!("`@{body}"));
+        let (Some(name), Some(items)) = (ticks.first(), ticks.get(1)) else {
+            return Err(format!("malformed named list: {line}"));
+        };
+        let name = name.trim_start_matches('@').to_string();
+        out.push((name, items.split(',').map(str::to_string).collect()));
+    }
+    Ok(out)
 }
