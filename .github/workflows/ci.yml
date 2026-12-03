@@ -158,8 +158,12 @@ jobs:
             $lines += ($text -split "`r?`n") | Where-Object { $_ -ne '' }
             $file = Join-Path $env:RUNNER_TEMP $g.Name
             [IO.File]::WriteAllText($file, (($lines -join "`n") + "`n"))
-            & $exe.FullName --dry-run "@$file"
-            if ($LASTEXITCODE -ne 0) { throw "The engine rejected $($g.Name)" }
+            $said = & $exe.FullName --dry-run "@$file" 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) {
+              $said = ($said -replace "`r?`n", ' | ')
+              Write-Host "::error title=dryrun $($g.Name)::$said"
+              throw "The engine rejected $($g.Name)"
+            }
           }
 
   audit:
