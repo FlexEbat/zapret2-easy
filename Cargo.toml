@@ -26,3 +26,6 @@ tray = ["dep:tray-icon"]
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = { version = "0.14", default-features = false, optional = true }
+
+[dev-dependencies]
+proptest = "1"
