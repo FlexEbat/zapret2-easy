@@ -1,5 +1,4 @@
-//! Grammars of the setting kinds (section 8): ports, counters, markers. Pure functions.
-//! Hex, identifiers, domains and addresses arrive with slice 6.
+//! Grammars of the setting kinds (section 8). Pure functions.
 
 use super::validate::ErrorCode;
 
@@ -287,6 +286,244 @@ pub fn parse_markers(s: &str) -> Result<Vec<Marker>, ErrorCode> {
 
 pub fn format_markers(ms: &[Marker]) -> String {
     ms.iter().map(format_marker).collect::<Vec<_>>().join(",")
+}
+
+// ------------------------------------------------------------- integers
+
+/// `Int`: ASCII digits, a leading `-` only when the minimum is negative, no leading zeros, no `-0`.
+pub fn parse_int(s: &str, min: i64, max: i64) -> Result<i64, ErrorCode> {
+    let (neg, digits) = match s.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, s),
+    };
+    let well_formed = !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && (digits.len() == 1 || !digits.starts_with('0'))
+        && !(neg && (digits == "0" || min >= 0));
+    if !well_formed {
+        return Err(ErrorCode::NotInteger);
+    }
+    if digits.len() > 18 {
+        return Err(ErrorCode::OutOfRange);
+    }
+    let n: i64 = digits.parse().map_err(|_| ErrorCode::NotInteger)?;
+    let v = if neg { -n } else { n };
+    if (min..=max).contains(&v) {
+        Ok(v)
+    } else {
+        Err(ErrorCode::OutOfRange)
+    }
+}
+
+fn byte(s: &str) -> Option<u8> {
+    number(s).and_then(|n| u8::try_from(n).ok())
+}
+
+/// `IcmpList`: `*`, `T` or `T:C`, each number 0..=255.
+pub fn check_icmp(s: &str) -> Result<(), ErrorCode> {
+    for item in s.split(',') {
+        let ok = item == "*"
+            || match item.split_once(':') {
+                Some((t, c)) => byte(t).is_some() && byte(c).is_some(),
+                None => byte(item).is_some(),
+            };
+        if !ok {
+            return Err(ErrorCode::BadIcmp);
+        }
+    }
+    Ok(())
+}
+
+/// `IpProtoList`: `*` or numbers 0..=255.
+pub fn check_ipproto(s: &str) -> Result<(), ErrorCode> {
+    if s.split(',').all(|i| i == "*" || byte(i).is_some()) {
+        Ok(())
+    } else {
+        Err(ErrorCode::BadIpProto)
+    }
+}
+
+// ---------------------------------------------------------- hex, names
+
+/// `Hex`: `0x` and an even number (1..=4096 digits, so at least one byte) of hexadecimal digits.
+pub fn check_hex(s: &str) -> Result<(), ErrorCode> {
+    let digits = s.strip_prefix("0x").ok_or(ErrorCode::BadHex)?;
+    let ok = !digits.is_empty()
+        && digits.len() <= 4096
+        && digits.len() % 2 == 0
+        && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    if ok {
+        Ok(())
+    } else {
+        Err(ErrorCode::BadHex)
+    }
+}
+
+const LUA_WORDS: [&str; 22] = [
+    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto", "if", "in",
+    "local", "nil", "not", "or", "repeat", "return", "then", "true", "until", "while",
+];
+
+/// `Ident`: a Lua variable name that is not a reserved word.
+pub fn check_ident(s: &str) -> Result<(), ErrorCode> {
+    let mut chars = s.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    let ok = first_ok
+        && s.chars().count() <= 64
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !LUA_WORDS.contains(&s);
+    if ok {
+        Ok(())
+    } else {
+        Err(ErrorCode::BadIdent)
+    }
+}
+
+/// `Path` text: not empty, no double quote and no vertical bar.
+pub fn check_path(s: &str) -> Result<(), ErrorCode> {
+    if s.is_empty() || s.contains(['"', '|']) {
+        Err(ErrorCode::BadPath)
+    } else {
+        Ok(())
+    }
+}
+
+/// `BlobSpec`: `name:0xHEX`, `name:@path` or `name:+N@path`.
+pub fn check_blob(s: &str) -> Result<(), ErrorCode> {
+    let bad = ErrorCode::BadBlob;
+    let (name, source) = s.split_once(':').ok_or(bad)?;
+    check_ident(name).map_err(|_| bad)?;
+    if source.starts_with("0x") {
+        return check_hex(source).map_err(|_| bad);
+    }
+    let (offset, path) = source.split_once('@').ok_or(bad)?;
+    let offset_ok = match offset.strip_prefix('+') {
+        Some(n) => number(n).is_some(),
+        None => offset.is_empty(),
+    };
+    if offset_ok && check_path(path).is_ok() {
+        Ok(())
+    } else {
+        Err(bad)
+    }
+}
+
+// ------------------------------------------------------------- domains
+
+fn labels_ok(labels: &[&str]) -> bool {
+    labels.iter().all(|l| {
+        (1..=63).contains(&l.len())
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    })
+}
+
+/// One domain item: optional `^` and `!` marks in any order, then a lower-cased domain.
+/// A single label is accepted only as a suffix typed with a leading dot, such as `.com`.
+/// Returns the item in lower case.
+pub fn parse_domain(item: &str) -> Result<String, ErrorCode> {
+    let bad = ErrorCode::BadDomain;
+    let lower = item.to_lowercase();
+    let name = lower.trim_start_matches(['^', '!']);
+    let marks = lower.len() - name.len();
+    if marks > 2
+        || lower[..marks].matches('^').count() > 1
+        || lower[..marks].matches('!').count() > 1
+    {
+        return Err(bad);
+    }
+    let (suffix, body) = match name.strip_prefix('.') {
+        Some(rest) => (true, rest),
+        None => (false, name),
+    };
+    let labels: Vec<&str> = body.split('.').collect();
+    let enough = labels.len() >= 2 || suffix;
+    if body.len() > 253 || !enough || !labels_ok(&labels) {
+        return Err(bad);
+    }
+    Ok(lower)
+}
+
+/// A comma list of domains. Text after `#` in an item is a comment; empty items are dropped.
+pub fn parse_domains(s: &str) -> Result<Vec<String>, ErrorCode> {
+    let mut out = Vec::new();
+    for raw in s.split(',') {
+        let item = raw.split('#').next().unwrap_or("").trim();
+        if !item.is_empty() {
+            out.push(parse_domain(item)?);
+        }
+    }
+    Ok(out)
+}
+
+// ------------------------------------------------------------ addresses
+
+/// A comma list of IPv4 or IPv6 addresses, each with an optional `/prefix`.
+pub fn parse_ips(s: &str) -> Result<Vec<String>, ErrorCode> {
+    let bad = ErrorCode::BadAddress;
+    let mut out = Vec::new();
+    for item in s.split(',') {
+        let (addr, prefix) = match item.split_once('/') {
+            Some((a, p)) => (a, Some(p)),
+            None => (item, None),
+        };
+        let ip: std::net::IpAddr = addr.parse().map_err(|_| bad)?;
+        if let Some(p) = prefix {
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            let n = number(p).filter(|_| p.len() == 1 || !p.starts_with('0'));
+            if !n.is_some_and(|n| n <= max) {
+                return Err(bad);
+            }
+        }
+        out.push(item.to_string());
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------- timeouts and misc
+
+/// `Timeouts`: `S:E:F` or `S:E:F:U`, each 0..=86400.
+pub fn check_timeouts(s: &str) -> Result<(), ErrorCode> {
+    let parts: Vec<&str> = s.split(':').collect();
+    let ok = (parts.len() == 3 || parts.len() == 4)
+        && parts.iter().all(|p| number(p).is_some_and(|n| n <= 86400));
+    if ok {
+        Ok(())
+    } else {
+        Err(ErrorCode::BadTimeouts)
+    }
+}
+
+/// `AutoTtl`: `delta,min-max`.
+pub fn check_autottl(s: &str) -> Result<(), ErrorCode> {
+    let bad = ErrorCode::BadAutoTtl;
+    let (delta, range) = s.split_once(',').ok_or(bad)?;
+    parse_int(delta, -255, 255).map_err(|_| bad)?;
+    let (lo, hi) = range.split_once('-').ok_or(bad)?;
+    let lo = parse_int(lo, 1, 255).map_err(|_| bad)?;
+    let hi = parse_int(hi, 1, 255).map_err(|_| bad)?;
+    if lo <= hi {
+        Ok(())
+    } else {
+        Err(bad)
+    }
+}
+
+/// `IfIndex`: `N` or `N.M`, each at most 6 ASCII digits.
+pub fn check_ifindex(s: &str) -> Result<(), ErrorCode> {
+    let ok = s
+        .split('.')
+        .all(|p| (1..=6).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()))
+        && s.split('.').count() <= 2;
+    if ok {
+        Ok(())
+    } else {
+        Err(ErrorCode::NotInteger)
+    }
 }
 
 #[cfg(test)]
