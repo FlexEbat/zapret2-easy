@@ -1,6 +1,8 @@
 //! Settings file: directory resolution, atomic save with a backup, schema migration (section 4.3).
 
-use super::Config;
+use super::import::import_args_with;
+use super::{Config, Entry, Profile, Step, Value};
+use crate::catalog::{self, Def};
 use crate::settings::{AppSettings, Extra, Legacy};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -89,6 +91,12 @@ pub fn load(dir: &Path) -> Result<Loaded, LoadError> {
 /// Parses the text of a settings file of any known schema; a value that is not valid for its
 /// setting is replaced by the default and named in `reset`.
 pub fn parse_report(text: &str) -> Result<Loaded, LoadError> {
+    parse_report_with(catalog::all(), text)
+}
+
+/// `parse_report` against an explicit list of definitions, which the conversion of schema 1
+/// needs to read the old strategy strings.
+pub(crate) fn parse_report_with(defs: &[Def], text: &str) -> Result<Loaded, LoadError> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| LoadError::Damaged(e.to_string()))?;
     if !value.is_object() {
@@ -101,7 +109,7 @@ pub fn parse_report(text: &str) -> Result<Loaded, LoadError> {
         return Err(LoadError::TooNew(schema));
     }
     if schema == 1 {
-        let (app, cfg) = migrate_v1(value)?;
+        let (app, cfg) = migrate_v1(defs, value)?;
         return Ok(Loaded {
             app,
             cfg,
@@ -163,7 +171,7 @@ pub fn parse(text: &str) -> Result<(AppSettings, Config), LoadError> {
     parse_report(text).map(|l| (l.app, l.cfg))
 }
 
-fn migrate_v1(value: serde_json::Value) -> Result<(AppSettings, Config), LoadError> {
+fn migrate_v1(defs: &[Def], value: serde_json::Value) -> Result<(AppSettings, Config), LoadError> {
     let old: V1 =
         serde_json::from_value(value.clone()).map_err(|e| LoadError::Damaged(e.to_string()))?;
     let mut app: AppSettings =
@@ -175,12 +183,72 @@ fn migrate_v1(value: serde_json::Value) -> Result<(AppSettings, Config), LoadErr
         hosts: old.hosts,
         use_hostlist: old.use_hostlist,
     };
+    let mut cfg = Config::default();
     app.legacy = if legacy == Legacy::default() {
         None
     } else {
+        convert_legacy(defs, &legacy, &mut cfg);
         Some(legacy)
     };
-    Ok((app, Config::default()))
+    Ok((app, cfg))
+}
+
+fn entry(id: &str, value: Value) -> Entry {
+    Entry {
+        id: id.to_string(),
+        value,
+    }
+}
+
+fn tcp_filters(extra: Option<Entry>) -> Vec<Entry> {
+    let mut filters = vec![
+        entry("p.filter_tcp", Value::Text("443".into())),
+        entry("p.filter_l7", Value::List(vec!["tls".into()])),
+    ];
+    filters.extend(extra);
+    filters
+}
+
+/// Section 4.3: the strategy fields of schema 1 become profiles. The fields stay in `legacy`
+/// until `save` has copied the old file, so a failed conversion loses nothing.
+pub(crate) fn convert_legacy(defs: &[Def], legacy: &Legacy, cfg: &mut Config) {
+    let profile = |name: String, filters: Vec<Entry>, steps: Vec<Step>| Profile {
+        name,
+        skip: false,
+        is_template: false,
+        imports: Vec::new(),
+        filters,
+        steps,
+    };
+    let list = legacy.use_hostlist && !legacy.hosts.trim().is_empty();
+    let hostlist = |file: String| Some(entry("l.hostlist", Value::Text(file)));
+    for (i, extra) in legacy.tls_extra.iter().enumerate() {
+        let file = format!("guide-hosts-extra{}.txt", i + 1);
+        cfg.profiles.push(profile(
+            format!("extra-{}", i + 1),
+            tcp_filters(hostlist(file)),
+            import_args_with(defs, &extra.args),
+        ));
+    }
+    if !legacy.tls_strategy.trim().is_empty() {
+        let mut steps = vec![Step::OutRange("-d10".into())];
+        steps.extend(import_args_with(defs, &legacy.tls_strategy));
+        let main_list = hostlist("guide-hosts.txt".into()).filter(|_| list);
+        cfg.profiles
+            .push(profile("main".into(), tcp_filters(main_list), steps));
+    }
+    if !legacy.quic_strategy.trim().is_empty() {
+        let mut filters = vec![
+            entry("p.filter_udp", Value::Text("443".into())),
+            entry("p.filter_l7", Value::List(vec!["quic".into()])),
+        ];
+        filters.extend(hostlist("guide-hosts.txt".into()).filter(|_| list));
+        cfg.profiles.push(profile(
+            "quic".into(),
+            filters,
+            import_args_with(defs, &legacy.quic_strategy),
+        ));
+    }
 }
 
 /// The text of a settings file of the current schema.
@@ -206,12 +274,16 @@ pub fn save_with(
     before_rename: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<(), SaveError> {
     let io = |e: std::io::Error| SaveError::Io(e.to_string());
-    let json = render(app, cfg)?;
     fs::create_dir_all(dir).map_err(io)?;
     let target = dir.join(FILE);
+    let mut stored = app.clone();
     if target.exists() {
         fs::copy(&target, dir.join(BACKUP)).map_err(io)?;
+        // The strategy fields were converted on load; they go only now that the old file
+        // has a copy.
+        stored.legacy = None;
     }
+    let json = render(&stored, cfg)?;
     let temp = dir.join(TEMP);
     let mut file = fs::File::create(&temp).map_err(io)?;
     file.write_all(json.as_bytes()).map_err(io)?;
@@ -373,7 +445,8 @@ mod tests {
         );
         assert_eq!(legacy.hosts, "youtube.com\ngooglevideo.com");
         assert!(legacy.use_hostlist);
-        assert_eq!(cfg, Config::default());
+        let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["main", "quic"]);
     }
 
     #[test]
@@ -406,7 +479,15 @@ mod tests {
         .unwrap();
         let Loaded { app, cfg, .. } = load(&dir).unwrap();
         save(&dir, &app, &cfg).unwrap();
-        assert_eq!(load(&dir).unwrap().app, app);
+        let again = load(&dir).unwrap();
+        assert_eq!(
+            again.app,
+            AppSettings {
+                legacy: None,
+                ..app
+            }
+        );
+        assert_eq!(again.cfg, cfg);
         assert!(dir.join(BACKUP).exists());
     }
 
@@ -699,5 +780,163 @@ mod tests {
             let (ru, en) = (e.describe(false), e.describe(true));
             assert_ne!(ru, en, "{e:?}");
         }
+    }
+
+    use crate::model::testkit::{defs, desync, flag, int, list, payload, text};
+
+    const V030: &str = include_str!("../../tests/fixtures/old-settings/v0.3.0.json");
+
+    fn migrated(text: &str) -> (AppSettings, Config) {
+        let l = parse_report_with(defs(), text).unwrap();
+        (l.app, l.cfg)
+    }
+
+    fn tls_filters(file: &str) -> Vec<Entry> {
+        vec![
+            text("p.filter_tcp", "443"),
+            list("p.filter_l7", &["tls"]),
+            text("l.hostlist", file),
+        ]
+    }
+
+    #[test]
+    fn s7_10_the_v030_fixture_becomes_extra_main_and_quic_profiles_in_that_order() {
+        let (_, cfg) = migrated(V030);
+        let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["extra-1", "main", "quic"]);
+        assert!(cfg.templates.is_empty() && cfg.globals.is_empty());
+        let extra = &cfg.profiles[0];
+        assert_eq!(extra.filters, tls_filters("guide-hosts-extra1.txt"));
+        assert_eq!(
+            extra.steps,
+            [
+                payload(&["tls_client_hello"]),
+                desync("multisplit", vec![text("f.multisplit.pos", "2")])
+            ]
+        );
+        let main = &cfg.profiles[1];
+        assert_eq!(main.filters, tls_filters("guide-hosts.txt"));
+        assert_eq!(
+            main.steps,
+            [
+                Step::OutRange("-d10".into()),
+                payload(&["tls_client_hello"]),
+                desync(
+                    "fake",
+                    vec![
+                        text("f.fake.blob", "fake_default_tls"),
+                        flag("s.fooling.tcp_md5"),
+                        int("s.fooling.ip_ttl", 4)
+                    ]
+                ),
+            ]
+        );
+        let quic = &cfg.profiles[2];
+        assert_eq!(
+            quic.filters,
+            [
+                text("p.filter_udp", "443"),
+                list("p.filter_l7", &["quic"]),
+                text("l.hostlist", "guide-hosts.txt")
+            ]
+        );
+        assert_eq!(
+            quic.steps,
+            [desync(
+                "fake",
+                vec![
+                    text("f.fake.blob", "fake_default_quic"),
+                    int("s.rawsend.repeats", 6)
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn s7_10_without_the_host_list_switch_the_main_and_quic_profiles_have_no_list() {
+        let text = V030.replace("\"use_hostlist\": true", "\"use_hostlist\": false");
+        let (_, cfg) = migrated(&text);
+        assert!(cfg.profiles[1].filters.iter().all(|e| e.id != "l.hostlist"));
+        assert!(cfg.profiles[2].filters.iter().all(|e| e.id != "l.hostlist"));
+        assert!(cfg.profiles[0].filters.iter().any(|e| e.id == "l.hostlist"));
+        let no_hosts = V030.replace("\"hosts\": \"x.example\"", "\"hosts\": \"\"");
+        let (_, cfg) = migrated(&no_hosts);
+        assert!(cfg.profiles[1].filters.iter().all(|e| e.id != "l.hostlist"));
+    }
+
+    #[test]
+    fn s7_10_an_empty_strategy_makes_no_profile_and_extras_are_numbered_in_order() {
+        let bare = V030
+            .replace("\"tls_strategy\": \"--payload=tls_client_hello --lua-desync=fake:blob=fake_default_tls:tcp_md5:ip_ttl=4\"", "\"tls_strategy\": \"\"")
+            .replace("\"quic_strategy\": \"--lua-desync=fake:blob=fake_default_quic:repeats=6\"", "\"quic_strategy\": \"\"");
+        let (_, cfg) = migrated(&bare);
+        let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["extra-1"]);
+        let two = V030.replace(
+            "\"tls_extra\": [",
+            "\"tls_extra\": [{\"args\": \"--lua-desync=fake:blob=b\", \"hosts\": \"c.example\"}, ",
+        );
+        let (_, cfg) = migrated(&two);
+        let names: Vec<&str> = cfg.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["extra-1", "extra-2", "main", "quic"]);
+        assert_eq!(
+            cfg.profiles[1].filters[2],
+            text("l.hostlist", "guide-hosts-extra2.txt")
+        );
+    }
+
+    #[test]
+    fn s7_10_unreadable_arguments_survive_as_raw_steps() {
+        let (_, cfg) = parse_report(V030).map(|l| (l.app, l.cfg)).unwrap();
+        let main = cfg.profiles.iter().find(|p| p.name == "main").unwrap();
+        assert!(main.steps.iter().any(|s| matches!(s, Step::Raw(_))));
+    }
+
+    #[test]
+    fn s7_10_legacy_stays_until_a_backup_copy_exists_and_goes_after_it() {
+        let dir = temp_dir("legacy-after-backup");
+        fs::write(dir.join(FILE), V030).unwrap();
+        let Loaded { app, cfg, .. } = load(&dir).unwrap();
+        assert!(app.legacy.is_some());
+        assert!(!dir.join(BACKUP).exists());
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), V030);
+        save(&dir, &app, &cfg).unwrap();
+        assert_eq!(fs::read_to_string(dir.join(BACKUP)).unwrap(), V030);
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
+        assert!(saved["app"]["legacy"].is_null());
+        assert_eq!(saved["schema"], 2);
+        assert_eq!(load(&dir).unwrap().cfg, cfg);
+        assert!(load(&dir).unwrap().app.legacy.is_none());
+    }
+
+    #[test]
+    fn s7_10_legacy_is_kept_when_there_was_no_file_to_copy() {
+        let dir = temp_dir("legacy-no-file");
+        let (app, cfg) = migrated(V030);
+        save(&dir, &app, &cfg).unwrap();
+        assert!(!dir.join(BACKUP).exists());
+        assert!(load(&dir).unwrap().app.legacy.is_some());
+    }
+
+    #[test]
+    fn s7_10_a_failed_backup_copy_stops_the_save_and_keeps_the_old_file_and_legacy() {
+        let dir = temp_dir("legacy-copy-fails");
+        fs::write(dir.join(FILE), V030).unwrap();
+        fs::create_dir(dir.join(BACKUP)).unwrap();
+        let Loaded { app, cfg, .. } = load(&dir).unwrap();
+        assert!(save(&dir, &app, &cfg).is_err());
+        assert_eq!(fs::read_to_string(dir.join(FILE)).unwrap(), V030);
+        assert!(app.legacy.is_some());
+    }
+
+    #[test]
+    fn s7_10_a_file_of_schema_2_is_not_converted_again() {
+        let dir = temp_dir("schema-2-stays");
+        let (app, cfg) = migrated(V030);
+        fs::write(dir.join(FILE), "{}").unwrap();
+        save(&dir, &app, &cfg).unwrap();
+        let again = load(&dir).unwrap();
+        assert_eq!(again.cfg.profiles.len(), 3);
     }
 }
