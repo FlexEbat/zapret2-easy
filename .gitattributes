@@ -1,0 +1,6 @@
+# Files that tests compare byte for byte keep their line ends on every system.
+* text=auto
+*.conf text eol=lf
+tech.md text eol=lf
+tests/fixtures/** text eol=lf
+*.rs text eol=lf
