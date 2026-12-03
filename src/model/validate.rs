@@ -1,7 +1,7 @@
 //! Validation of values and configurations (section 8). Pure functions.
 
-use super::{grammar, Config, Target, Value};
-use crate::catalog::{Def, Kind};
+use super::{compile_win, grammar, Call, Config, Entry, Profile, Step, Target, Value};
+use crate::catalog::{self, Def, Kind};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ErrorCode {
@@ -198,8 +198,225 @@ pub fn check_install_dir(raw: &str) -> Result<(), ErrorCode> {
     Ok(())
 }
 
-pub fn validate_config(_cfg: &Config, _target: Target) -> Vec<Issue> {
-    Vec::new()
+pub fn validate_config(cfg: &Config, target: Target) -> Vec<Issue> {
+    validate_config_with(catalog::all(), cfg, target)
+}
+
+const MAX_PROFILES: usize = 100;
+const MAX_TEMPLATES: usize = 50;
+const MAX_STEPS: usize = 200;
+
+/// `validate_config` against an explicit list of definitions.
+pub(crate) fn validate_config_with(defs: &[Def], cfg: &Config, target: Target) -> Vec<Issue> {
+    let mut found = Found {
+        defs,
+        target,
+        issues: Vec::new(),
+    };
+    found.entries(&cfg.globals, None, true);
+    found.entries(&cfg.router, None, false);
+    found.entries(&cfg.blockcheck, None, false);
+    if cfg.profiles.len() > MAX_PROFILES {
+        found.add("p.new", None, ErrorCode::TooLong, "profiles");
+    }
+    if cfg.templates.len() > MAX_TEMPLATES {
+        found.add("p.template", None, ErrorCode::TooLong, "templates");
+    }
+    for p in cfg.templates.iter().chain(&cfg.profiles) {
+        found.profile(p);
+    }
+    found.names(cfg);
+    found.templates(cfg);
+    found.issues
+}
+
+struct Found<'a> {
+    defs: &'a [Def],
+    target: Target,
+    issues: Vec<Issue>,
+}
+
+impl Found<'_> {
+    fn add(&mut self, id: &str, profile: Option<&str>, code: ErrorCode, detail: &str) {
+        self.issues.push(Issue {
+            id: id.to_string(),
+            profile: profile.map(str::to_string),
+            code,
+            detail: detail.to_string(),
+        });
+    }
+
+    /// Checks a group of settings that live side by side: the ids, the target, the values and
+    /// the `requires` and `conflicts` between them.
+    fn entries(&mut self, entries: &[Entry], profile: Option<&str>, per_target: bool) {
+        for e in entries {
+            let Some(def) = self.defs.iter().find(|d| d.id == e.id) else {
+                self.add(&e.id, profile, ErrorCode::UnknownId, &e.id);
+                continue;
+            };
+            let missing_here = match self.target {
+                Target::Windows => !def.on.windows,
+                Target::Router => !def.on.router,
+            };
+            if per_target && missing_here {
+                self.add(&e.id, profile, ErrorCode::NotForTarget, &e.id);
+            }
+            if let Err(code) = check_value(def, &e.value) {
+                self.add(&e.id, profile, code, &compile_win::value_text(&e.value));
+            }
+            for need in def.requires {
+                if !entries.iter().any(|o| o.id == *need) {
+                    self.add(&e.id, profile, ErrorCode::MissingRequired, need);
+                }
+            }
+            for other in def.conflicts {
+                let both = entries.iter().any(|o| o.id == *other);
+                // A conflict declared on both sides is reported once.
+                let declared_back = self
+                    .defs
+                    .iter()
+                    .any(|d| d.id == *other && d.conflicts.contains(&def.id));
+                if both && !(declared_back && *other < def.id) {
+                    self.add(&e.id, profile, ErrorCode::Conflict, other);
+                }
+            }
+        }
+    }
+
+    fn profile(&mut self, p: &Profile) {
+        let name = Some(p.name.as_str());
+        self.entries(&p.filters, name, true);
+        if p.steps.len() > MAX_STEPS {
+            self.add("f.desync", name, ErrorCode::TooLong, "steps");
+        }
+        for step in &p.steps {
+            if let Step::Desync(call) = step {
+                self.call(call, name);
+            }
+        }
+    }
+
+    fn call(&mut self, call: &Call, profile: Option<&str>) {
+        let method = format!("f.{}", call.func);
+        if !self.defs.iter().any(|d| d.id == method) {
+            self.add(&method, profile, ErrorCode::UnknownId, &call.func);
+        }
+        let own = format!("{method}.");
+        let fits =
+            |id: &str| id.starts_with(&own) || id.starts_with("s.") || id.starts_with("f.inst.");
+        for a in &call.args {
+            if !fits(&a.id) {
+                self.add(&a.id, profile, ErrorCode::UnknownId, &call.func);
+            }
+        }
+        // The method itself counts as set, because its arguments require it.
+        let mut args = Vec::new();
+        if self.defs.iter().any(|d| d.id == method) {
+            args.push(Entry {
+                id: method,
+                value: Value::Flag(true),
+            });
+        }
+        args.extend(call.args.iter().filter(|a| fits(&a.id)).cloned());
+        self.entries(&args, profile, true);
+    }
+
+    fn names(&mut self, cfg: &Config) {
+        let mut seen: Vec<&str> = Vec::new();
+        for (p, template) in cfg
+            .templates
+            .iter()
+            .map(|p| (p, true))
+            .chain(cfg.profiles.iter().map(|p| (p, false)))
+        {
+            let n = p.name.as_str();
+            let well_formed = n.chars().count() <= 40
+                && n.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                && !(template && n.is_empty());
+            if !well_formed {
+                self.add("p.name", Some(n), ErrorCode::BadName, n);
+            } else if !n.is_empty() && seen.contains(&n) {
+                self.add("p.name", Some(n), ErrorCode::DuplicateName, n);
+            }
+            seen.push(n);
+        }
+    }
+
+    fn templates(&mut self, cfg: &Config) {
+        let find = |name: &str| cfg.templates.iter().find(|t| t.name == name);
+        for p in cfg.templates.iter().chain(&cfg.profiles) {
+            for import in &p.imports {
+                if find(import).is_none() {
+                    self.add(
+                        "p.import",
+                        Some(&p.name),
+                        ErrorCode::UnknownTemplate,
+                        import,
+                    );
+                }
+            }
+        }
+        for t in &cfg.templates {
+            if reaches(cfg, &t.imports, &t.name) {
+                self.add("p.import", Some(&t.name), ErrorCode::TemplateCycle, &t.name);
+            }
+        }
+        for p in cfg.templates.iter().chain(&cfg.profiles) {
+            if !has_auto(p) {
+                continue;
+            }
+            let conflicting = reachable(cfg, &p.imports)
+                .into_iter()
+                .find(|t| has_auto(t) && t.name != p.name);
+            if let Some(t) = conflicting {
+                self.add(
+                    "l.hostlist_auto",
+                    Some(&p.name),
+                    ErrorCode::Conflict,
+                    &t.name,
+                );
+            }
+        }
+    }
+}
+
+fn has_auto(p: &Profile) -> bool {
+    p.filters.iter().any(|e| e.id == "l.hostlist_auto")
+}
+
+/// The templates reached from `names` through imports, each once.
+fn reachable<'a>(cfg: &'a Config, names: &[String]) -> Vec<&'a Profile> {
+    let mut out: Vec<&Profile> = Vec::new();
+    let mut todo: Vec<&str> = names.iter().map(String::as_str).collect();
+    while let Some(name) = todo.pop() {
+        let Some(t) = cfg.templates.iter().find(|t| t.name == name) else {
+            continue;
+        };
+        if out.iter().any(|o| std::ptr::eq(*o, t)) {
+            continue;
+        }
+        out.push(t);
+        todo.extend(t.imports.iter().map(String::as_str));
+    }
+    out
+}
+
+/// Whether the template `target` can be reached from `names`.
+fn reaches(cfg: &Config, names: &[String], target: &str) -> bool {
+    reachable(cfg, names).iter().any(|t| t.name == target)
+}
+
+/// Checks a stored value against its entry as if it had been typed.
+fn check_value(def: &Def, value: &Value) -> Result<(), ErrorCode> {
+    match (def.kind, value) {
+        (Kind::Flag, Value::Flag(true)) => Ok(()),
+        // A function argument may be written without its value.
+        (_, Value::Flag(true)) if def.flag.is_none() && def.var.is_none() => Ok(()),
+        (Kind::Flag, _) | (_, Value::Flag(_)) => Err(ErrorCode::BadChoice),
+        (Kind::Action, _) => Ok(()),
+        _ => validate(def, &compile_win::value_text(value)).map(|_| ()),
+    }
 }
 
 #[cfg(test)]
@@ -769,5 +986,365 @@ mod tests {
     fn s0a_7_validate_config_reports_nothing_until_slice_6() {
         assert!(validate_config(&Config::default(), Target::Windows).is_empty());
         assert!(validate_config(&Config::default(), Target::Router).is_empty());
+    }
+
+    use crate::model::testkit::{defs, desync, flag, int, payload, profile, template, text};
+
+    fn check(cfg: &Config, target: Target) -> Vec<(String, ErrorCode)> {
+        validate_config_with(defs(), cfg, target)
+            .into_iter()
+            .map(|i| (i.id, i.code))
+            .collect()
+    }
+
+    fn with_globals(globals: Vec<Entry>) -> Config {
+        Config {
+            globals,
+            ..Config::default()
+        }
+    }
+
+    fn with_profiles(profiles: Vec<Profile>) -> Config {
+        Config {
+            profiles,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn s7_9_a_setting_without_what_it_requires_is_reported_with_both_names() {
+        let p = profile("p", vec![text("l.hostlist_auto_fail_time", "60")], vec![]);
+        let found = validate_config_with(defs(), &with_profiles(vec![p]), Target::Windows);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code, ErrorCode::MissingRequired);
+        assert_eq!(found[0].id, "l.hostlist_auto_fail_time");
+        assert_eq!(found[0].detail, "l.hostlist_auto");
+        assert_eq!(found[0].profile.as_deref(), Some("p"));
+    }
+
+    #[test]
+    fn s7_9_a_required_setting_that_is_present_clears_the_report() {
+        let filters = vec![
+            text("l.hostlist_auto", "C:\\a.txt"),
+            int("l.hostlist_auto_fail_time", 60),
+        ];
+        let p = profile("p", filters, vec![]);
+        assert!(check(&with_profiles(vec![p]), Target::Windows).is_empty());
+    }
+
+    #[test]
+    fn s7_9_global_settings_are_checked_against_each_other_too() {
+        let cfg = with_globals(vec![text("w.wf_raw", "outbound")]);
+        assert!(check(&cfg, Target::Windows).is_empty());
+        let found = check(
+            &with_globals(vec![
+                text("w.wf_raw", "outbound"),
+                text("w.wf_tcp_out", "80"),
+            ]),
+            Target::Windows,
+        );
+        assert_eq!(found, [("w.wf_raw".to_string(), ErrorCode::Conflict)]);
+    }
+
+    #[test]
+    fn s7_9_a_conflict_declared_on_both_sides_is_reported_once() {
+        let both = [
+            Def {
+                conflicts: &["b"],
+                ..crate::catalog::def(
+                    "a",
+                    Some("--a"),
+                    None,
+                    crate::catalog::Level::Basic,
+                    crate::catalog::Text { ru: "r", en: "e" },
+                )
+            },
+            Def {
+                conflicts: &["a"],
+                ..crate::catalog::def(
+                    "b",
+                    Some("--b"),
+                    None,
+                    crate::catalog::Level::Basic,
+                    crate::catalog::Text { ru: "r", en: "e" },
+                )
+            },
+        ];
+        let cfg = with_globals(vec![flag("a"), flag("b")]);
+        let found = validate_config_with(&both, &cfg, Target::Windows);
+        assert_eq!(
+            found
+                .iter()
+                .filter(|i| i.code == ErrorCode::Conflict)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn s7_9_a_setting_that_does_not_exist_for_the_target_is_reported() {
+        let cfg = with_globals(vec![text("w.wf_tcp_out", "80")]);
+        assert_eq!(
+            check(&cfg, Target::Router),
+            [("w.wf_tcp_out".to_string(), ErrorCode::NotForTarget)]
+        );
+        assert!(check(&cfg, Target::Windows).is_empty());
+        let router_only =
+            with_profiles(vec![profile("p", vec![text("p.filter_mark", "1")], vec![])]);
+        assert_eq!(
+            check(&router_only, Target::Windows),
+            [("p.filter_mark".to_string(), ErrorCode::NotForTarget)]
+        );
+        assert!(check(&router_only, Target::Router).is_empty());
+    }
+
+    #[test]
+    fn s7_9_importing_a_missing_template_is_reported() {
+        let mut p = profile("p", vec![], vec![]);
+        p.imports = vec!["ghost".into()];
+        let found = validate_config_with(defs(), &with_profiles(vec![p]), Target::Windows);
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].code, found[0].detail.as_str()),
+            (ErrorCode::UnknownTemplate, "ghost")
+        );
+    }
+
+    #[test]
+    fn s7_9_a_template_that_imports_itself_directly_or_through_others_is_reported() {
+        let direct = Config {
+            templates: vec![template("a", &["a"], vec![], vec![])],
+            ..Config::default()
+        };
+        assert_eq!(
+            check(&direct, Target::Windows),
+            [("p.import".to_string(), ErrorCode::TemplateCycle)]
+        );
+        let ring = Config {
+            templates: vec![
+                template("a", &["b"], vec![], vec![]),
+                template("b", &["c"], vec![], vec![]),
+                template("c", &["a"], vec![], vec![]),
+                template("d", &["a"], vec![], vec![]),
+            ],
+            ..Config::default()
+        };
+        let cycles = check(&ring, Target::Windows);
+        assert_eq!(cycles.len(), 3);
+        assert!(cycles.iter().all(|(_, c)| *c == ErrorCode::TemplateCycle));
+        let chain = Config {
+            templates: vec![
+                template("a", &["b"], vec![], vec![]),
+                template("b", &[], vec![], vec![]),
+            ],
+            ..Config::default()
+        };
+        assert!(check(&chain, Target::Windows).is_empty());
+    }
+
+    #[test]
+    fn s7_9_an_automatic_list_on_a_template_and_on_a_profile_that_imports_it_conflicts() {
+        let auto = |f: &str| vec![text("l.hostlist_auto", f)];
+        let mut p = profile("p", auto("C:\\p.txt"), vec![]);
+        p.imports = vec!["t".into()];
+        let t = template("t", &[], auto("C:\\t.txt"), vec![]);
+        let cfg = Config {
+            templates: vec![t],
+            profiles: vec![p.clone()],
+            ..Config::default()
+        };
+        assert_eq!(
+            check(&cfg, Target::Windows),
+            [("l.hostlist_auto".to_string(), ErrorCode::Conflict)]
+        );
+        p.filters.clear();
+        let fine = Config {
+            templates: vec![template("t", &[], auto("C:\\t.txt"), vec![])],
+            profiles: vec![p],
+            ..Config::default()
+        };
+        assert!(check(&fine, Target::Windows).is_empty());
+        let via_other = Config {
+            templates: vec![
+                template("t", &[], auto("C:\\t.txt"), vec![]),
+                template("u", &["t"], auto("C:\\u.txt"), vec![]),
+            ],
+            ..Config::default()
+        };
+        assert_eq!(check(&via_other, Target::Windows).len(), 1);
+    }
+
+    #[test]
+    fn s7_9_an_argument_of_the_wrong_function_is_an_unknown_id() {
+        let wrong = desync("multisplit", vec![text("f.fake.blob", "x")]);
+        let found = check(
+            &with_profiles(vec![profile("p", vec![], vec![wrong])]),
+            Target::Windows,
+        );
+        assert_eq!(found, [("f.fake.blob".to_string(), ErrorCode::UnknownId)]);
+        let right = desync(
+            "fake",
+            vec![
+                text("f.fake.blob", "x"),
+                flag("s.fooling.tcp_md5"),
+                int("f.inst.strategy", 1),
+            ],
+        );
+        assert!(check(
+            &with_profiles(vec![profile("p", vec![], vec![right])]),
+            Target::Windows
+        )
+        .is_empty());
+    }
+
+    #[test]
+    fn s7_9_an_unknown_function_and_an_unknown_setting_are_unknown_ids() {
+        let step = desync("nosuchfunc", vec![]);
+        let found = check(
+            &with_profiles(vec![profile("p", vec![], vec![step])]),
+            Target::Windows,
+        );
+        assert_eq!(found, [("f.nosuchfunc".to_string(), ErrorCode::UnknownId)]);
+        let unknown = with_globals(vec![text("g.no_such", "1")]);
+        assert_eq!(
+            check(&unknown, Target::Windows),
+            [("g.no_such".to_string(), ErrorCode::UnknownId)]
+        );
+        let router = Config {
+            router: vec![text("o.no_such", "1")],
+            ..Config::default()
+        };
+        assert_eq!(
+            check(&router, Target::Router),
+            [("o.no_such".to_string(), ErrorCode::UnknownId)]
+        );
+    }
+
+    #[test]
+    fn s7_9_a_stored_value_is_checked_like_a_typed_one() {
+        let bad = with_globals(vec![text("g.debug", "nowhere")]);
+        assert_eq!(
+            check(&bad, Target::Windows),
+            [("g.debug".to_string(), ErrorCode::BadChoice)]
+        );
+        let flag_id = defs()
+            .iter()
+            .find(|d| matches!(d.kind, Kind::Flag) && d.flag.is_some())
+            .map(|d| d.id)
+            .unwrap();
+        let flag_off = with_globals(vec![Entry {
+            id: flag_id.into(),
+            value: Value::Flag(false),
+        }]);
+        assert_eq!(
+            check(&flag_off, Target::Windows),
+            [(flag_id.to_string(), ErrorCode::BadChoice)]
+        );
+        assert!(check(&with_globals(vec![flag(flag_id)]), Target::Windows).is_empty());
+        let off = with_profiles(vec![profile(
+            "p",
+            vec![Entry {
+                id: "p.filter_tcp".into(),
+                value: Value::Flag(true),
+            }],
+            vec![],
+        )]);
+        assert_eq!(
+            check(&off, Target::Windows),
+            [("p.filter_tcp".to_string(), ErrorCode::BadChoice)]
+        );
+    }
+
+    #[test]
+    fn s7_9_profile_names_are_checked() {
+        let names = |n: &[&str]| {
+            check(
+                &with_profiles(n.iter().map(|n| profile(n, vec![], vec![])).collect()),
+                Target::Windows,
+            )
+        };
+        assert!(names(&["a", "B_2", "c-3", ""]).is_empty());
+        assert_eq!(
+            names(&["a b"]),
+            [("p.name".to_string(), ErrorCode::BadName)]
+        );
+        assert_eq!(names(&["é"]), [("p.name".to_string(), ErrorCode::BadName)]);
+        assert!(names(&[&"a".repeat(40)]).is_empty());
+        assert_eq!(
+            names(&[&"a".repeat(41)]),
+            [("p.name".to_string(), ErrorCode::BadName)]
+        );
+        assert_eq!(
+            names(&["a", "a"]),
+            [("p.name".to_string(), ErrorCode::DuplicateName)]
+        );
+        let t = Config {
+            templates: vec![template("a", &[], vec![], vec![])],
+            profiles: vec![profile("a", vec![], vec![])],
+            ..Config::default()
+        };
+        assert_eq!(
+            check(&t, Target::Windows),
+            [("p.name".to_string(), ErrorCode::DuplicateName)]
+        );
+        let unnamed_template = Config {
+            templates: vec![template("", &[], vec![], vec![])],
+            ..Config::default()
+        };
+        assert_eq!(
+            check(&unnamed_template, Target::Windows),
+            [("p.name".to_string(), ErrorCode::BadName)]
+        );
+    }
+
+    #[test]
+    fn s7_9_the_limits_of_a_configuration_are_enforced() {
+        let many = |n: usize| {
+            (0..n)
+                .map(|i| profile(&format!("p{i}"), vec![], vec![]))
+                .collect::<Vec<_>>()
+        };
+        assert!(check(&with_profiles(many(100)), Target::Windows).is_empty());
+        assert_eq!(
+            check(&with_profiles(many(101)), Target::Windows),
+            [("p.new".to_string(), ErrorCode::TooLong)]
+        );
+        let templates = |n: usize| Config {
+            templates: (0..n)
+                .map(|i| template(&format!("t{i}"), &[], vec![], vec![]))
+                .collect(),
+            ..Config::default()
+        };
+        assert!(check(&templates(50), Target::Windows).is_empty());
+        assert_eq!(
+            check(&templates(51), Target::Windows),
+            [("p.template".to_string(), ErrorCode::TooLong)]
+        );
+        let steps = |n: usize| vec![payload(&["all"]); n];
+        assert!(check(
+            &with_profiles(vec![profile("p", vec![], steps(200))]),
+            Target::Windows
+        )
+        .is_empty());
+        assert_eq!(
+            check(
+                &with_profiles(vec![profile("p", vec![], steps(201))]),
+                Target::Windows
+            ),
+            [("f.desync".to_string(), ErrorCode::TooLong)]
+        );
+    }
+
+    #[test]
+    fn s7_9_a_valid_golden_configuration_has_no_issues_for_windows() {
+        for (name, _, cfg) in crate::model::testkit::scenarios() {
+            assert!(check(&cfg, Target::Windows).is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn s7_9_the_public_function_uses_the_real_catalog() {
+        let cfg = with_globals(vec![text("g.debug", "console")]);
+        assert_eq!(validate_config(&cfg, Target::Windows).len(), 1);
     }
 }

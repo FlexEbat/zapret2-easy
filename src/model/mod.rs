@@ -6,7 +6,11 @@ pub mod describe;
 pub mod grammar;
 pub mod import;
 pub mod presets;
+#[cfg(test)]
+mod roundtrip;
 pub mod storage;
+#[cfg(test)]
+pub(crate) mod testkit;
 pub mod validate;
 
 use serde::{Deserialize, Serialize};
