@@ -195,7 +195,7 @@ pub(crate) fn scenarios() -> Vec<(&'static str, &'static str, Config)> {
             include_str!("../../tests/fixtures/golden/multi-profile.conf"),
             Config {
                 globals: vec![
-                    text("g.debug", "console"),
+                    text("g.ctrack_timeouts", "60:300:30"),
                     text("w.wf_tcp_out", "80,443"),
                     text("w.wf_udp_out", "443"),
                 ],

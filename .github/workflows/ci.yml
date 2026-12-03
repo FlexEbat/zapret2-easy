@@ -142,8 +142,23 @@ jobs:
           Expand-Archive engine.zip -DestinationPath engine
           $exe = Get-ChildItem engine -Recurse -Filter winws2.exe | Where-Object { $_.FullName -match 'windows-x86_64' } | Select-Object -First 1
           if (-not $exe) { throw 'winws2.exe is not in the archive' }
+          # The golden files name C:\zapret2; point them at the unpacked engine, give them the
+          # files they name, and load the Lua library that the desync functions need.
+          $root = Split-Path (Split-Path (Split-Path $exe.FullName))
+          New-Item -ItemType Directory -Force "$root\lists", "$root\files" | Out-Null
+          Set-Content "$root\lists\extra.txt" 'example.com'
+          [IO.File]::WriteAllBytes("$root\files\tls_alt.bin", [byte[]](0..63))
           foreach ($g in $golden) {
-            & $exe.FullName --dry-run "@$($g.FullName)"
+            $text = (Get-Content $g.FullName -Raw).Replace('C:\zapret2', $root)
+            $lines = @()
+            if ($text -notmatch '--lua-init') {
+              $lines += "--lua-init=@$root\lua\zapret-lib.lua"
+              $lines += "--lua-init=@$root\lua\zapret-antidpi.lua"
+            }
+            $lines += ($text -split "`r?`n") | Where-Object { $_ -ne '' }
+            $file = Join-Path $env:RUNNER_TEMP $g.Name
+            [IO.File]::WriteAllText($file, (($lines -join "`n") + "`n"))
+            & $exe.FullName --dry-run "@$file"
             if ($LASTEXITCODE -ne 0) { throw "The engine rejected $($g.Name)" }
           }
 
