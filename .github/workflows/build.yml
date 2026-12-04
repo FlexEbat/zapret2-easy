@@ -59,10 +59,21 @@ jobs:
             target/release/zapret2-easy.exe
             target/release/SHA256SUMS
 
+      - name: Release notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          # The checkout keeps only the commit of a tag, so the tag message is fetched again.
+          git fetch --force origin "refs/tags/${env:GITHUB_REF_NAME}:refs/tags/${env:GITHUB_REF_NAME}"
+          $notes = git for-each-ref "refs/tags/${env:GITHUB_REF_NAME}" --format='%(contents)'
+          if (-not ($notes -join '').Trim()) { throw 'The tag has no message to use as release notes' }
+          $notes | Set-Content -Path release-notes.md -Encoding utf8
+
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          body_path: release-notes.md
           files: |
             target/release/zapret2-easy.exe
             target/release/SHA256SUMS
