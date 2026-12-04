@@ -161,6 +161,11 @@ jobs:
               $lines += "--lua-init=@$root\lua\zapret-lib.lua"
               $lines += "--lua-init=@$root\lua\zapret-antidpi.lua"
             }
+            # On Windows the engine wants to know which ports to capture.
+            if ($text -notmatch '--wf-') {
+              $lines += '--wf-tcp-out=80,443'
+              $lines += '--wf-udp-out=443'
+            }
             $lines += ($text -split "`r?`n") | Where-Object { $_ -ne '' }
             $file = Join-Path $env:RUNNER_TEMP $g.Name
             [IO.File]::WriteAllText($file, (($lines -join "`n") + "`n"))
