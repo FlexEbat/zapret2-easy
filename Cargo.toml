@@ -1,6 +1,6 @@
 [package]
 name = "zapret2-easy"
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 default-run = "zapret2-easy"
 rust-version = "1.75"
