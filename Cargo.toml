@@ -9,7 +9,7 @@ license = "MIT"
 repository = "https://github.com/FlexEbat/zapret2-easy"
 
 [dependencies]
-eframe = { version = "0.27", default-features = false, features = ["glow", "default_fonts", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "x11"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
