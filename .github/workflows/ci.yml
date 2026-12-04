@@ -148,8 +148,9 @@ jobs:
           New-Item -ItemType Directory -Force "$root\lists", "$root\files" | Out-Null
           Set-Content "$root\lists\extra.txt" 'example.com'
           [IO.File]::WriteAllBytes("$root\files\tls_alt.bin", [byte[]](0..63))
+          trap { Write-Host "::error title=dryrun::$($_ -replace "`r?`n", ' | ')"; break }
           foreach ($g in $golden) {
-            $text = (Get-Content $g.FullName -Raw).Replace('C:\zapret2', $root)
+            $text = ([string](Get-Content $g.FullName -Raw)).Replace('C:\zapret2', $root)
             $lines = @()
             if ($text -notmatch '--lua-init') {
               $lines += "--lua-init=@$root\lua\zapret-lib.lua"
