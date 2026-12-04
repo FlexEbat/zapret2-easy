@@ -6,10 +6,10 @@ use crate::{cmds, t};
 use eframe::egui::{self, TextEdit, Ui};
 
 impl App {
-    pub(crate) fn page_settings(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    pub(crate) fn page_application(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         header(
             ui,
-            t!(self.s, "Настройки", "Settings"),
+            t!(self.s, "Приложение", "Application"),
             t!(
                 self.s,
                 "Язык, тема, значок в трее, перенос настроек, диагностика и обновление программы",

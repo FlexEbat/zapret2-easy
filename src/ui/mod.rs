@@ -8,6 +8,7 @@ pub mod page_preview;
 pub mod page_remove;
 pub mod page_router;
 pub mod page_service;
+pub mod page_settings;
 pub mod page_sweep;
 pub mod page_update;
 pub mod widgets;
@@ -26,19 +27,21 @@ pub(crate) enum Page {
     Remove,
     OpenWrt,
     Settings,
+    Application,
 }
 
-pub(crate) const PAGES: [Page; 10] = [
+pub(crate) const PAGES: [Page; 11] = [
     Page::Overview,
     Page::Download,
     Page::Strategy,
+    Page::Settings,
     Page::Launch,
     Page::Check,
     Page::Autostart,
     Page::Update,
     Page::Remove,
     Page::OpenWrt,
-    Page::Settings,
+    Page::Application,
 ];
 
 pub(crate) fn page_name(p: Page, en: bool) -> &'static str {
@@ -53,5 +56,6 @@ pub(crate) fn page_name(p: Page, en: bool) -> &'static str {
         Page::Remove => i18n::tr(en, "Удаление", "Uninstall"),
         Page::OpenWrt => i18n::tr(en, "Роутер OpenWrt", "OpenWrt router"),
         Page::Settings => i18n::tr(en, "Настройки", "Settings"),
+        Page::Application => i18n::tr(en, "Приложение", "Application"),
     }
 }

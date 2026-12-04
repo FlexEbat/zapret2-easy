@@ -36,6 +36,7 @@ pub struct App {
     pub(crate) cfg: Config,
     pub(crate) save_blocked: bool,
     pub(crate) page: Page,
+    pub(crate) settings: crate::ui::page_settings::State,
     pub(crate) runner: Runner,
     pub(crate) log: Vec<(Kind, String)>,
     pub(crate) sweep_domains: Vec<String>,
@@ -121,6 +122,7 @@ impl App {
             cfg,
             save_blocked,
             page: Page::Overview,
+            settings: Default::default(),
             runner: Runner::new(),
             log: Vec::new(),
             sweep_domains: Vec::new(),
@@ -785,6 +787,7 @@ impl eframe::App for App {
                             Page::Remove => self.page_remove(ui, ctx),
                             Page::OpenWrt => self.page_openwrt(ui, ctx),
                             Page::Settings => self.page_settings(ui, ctx),
+                            Page::Application => self.page_application(ui, ctx),
                         }
                         ui.add_space(24.0);
                     });
