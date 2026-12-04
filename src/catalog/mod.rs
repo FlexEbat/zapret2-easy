@@ -13,7 +13,7 @@ mod texts;
 
 #[cfg(test)]
 pub(crate) use texts::GLOSSARY;
-pub use texts::SCRIPT;
+pub use texts::{error_text, SCRIPT};
 
 use crate::i18n::Lang;
 
@@ -160,7 +160,7 @@ fn by_var_in<'a>(defs: &'a [Def], var: &str) -> Option<&'a Def> {
 /// Settings at or below `max` that match every word of the query, in catalog order. A word
 /// matches the title in `lang`, a synonym, the option name with or without its dashes, the
 /// router variable, or the id. An empty query matches all.
-fn search_in<'a>(defs: &'a [Def], query: &str, lang: Lang, max: Level) -> Vec<&'a Def> {
+pub(crate) fn search_in<'a>(defs: &'a [Def], query: &str, lang: Lang, max: Level) -> Vec<&'a Def> {
     let words: Vec<String> = query
         .split_whitespace()
         .map(|w| w.trim_start_matches('-').to_lowercase())
@@ -184,6 +184,11 @@ fn search_in<'a>(defs: &'a [Def], query: &str, lang: Lang, max: Level) -> Vec<&'
                 .all(|w| fields.iter().any(|f| f.contains(w.as_str())))
         })
         .collect()
+}
+
+/// The keys of the glossary, in lower case.
+pub fn glossary_keys() -> impl Iterator<Item = &'static str> {
+    texts::GLOSSARY.iter().map(|(k, _)| *k)
 }
 
 /// A short explanation of a technical word (`glossary.<term>`), in both languages.

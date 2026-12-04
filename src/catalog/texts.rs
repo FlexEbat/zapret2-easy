@@ -1,4 +1,5 @@
 //! Script messages as `Text` pairs. Scripts are written in English; the Russian interface swaps in the Russian message.
+use crate::model::validate::ErrorCode;
 
 use super::Text;
 
@@ -350,3 +351,121 @@ pub const GLOSSARY: &[(&str, Text)] = &[
         },
     ),
 ];
+
+/// The text of an error code, `error.<code>` of the interface.
+pub fn error_text(code: ErrorCode) -> Text {
+    match code {
+        ErrorCode::Required => Text {
+            ru: "Укажите значение.",
+            en: "Enter a value.",
+        },
+        ErrorCode::TooLong => Text {
+            ru: "Значение слишком длинное.",
+            en: "The value is too long.",
+        },
+        ErrorCode::NotInteger => Text {
+            ru: "Нужно целое число без лишних знаков.",
+            en: "A whole number is needed, without extra signs.",
+        },
+        ErrorCode::OutOfRange => Text {
+            ru: "Число вне допустимых границ.",
+            en: "The number is outside the allowed range.",
+        },
+        ErrorCode::BadPort => Text {
+            ru: "Порт должен быть числом от 1 до 65535 или диапазоном.",
+            en: "A port must be a number from 1 to 65535 or a range.",
+        },
+        ErrorCode::BadIcmp => Text {
+            ru: "Тип ICMP: число от 0 до 255, можно через двоеточие, или звёздочка.",
+            en: "An ICMP type is a number from 0 to 255, optionally with a colon, or a star.",
+        },
+        ErrorCode::BadIpProto => Text {
+            ru: "Номер протокола должен быть от 0 до 255 или звёздочкой.",
+            en: "A protocol number must be from 0 to 255 or a star.",
+        },
+        ErrorCode::BadCounter => Text {
+            ru: "Не удалось разобрать счётчик пакетов.",
+            en: "The packet counter could not be read.",
+        },
+        ErrorCode::BadMarker => Text {
+            ru: "Не удалось разобрать место в пакете.",
+            en: "The place in the packet could not be read.",
+        },
+        ErrorCode::BadHex => Text {
+            ru: "Нужны шестнадцатеричные байты вида 0x00ff, чётным числом цифр.",
+            en: "Hexadecimal bytes like 0x00ff are needed, with an even number of digits.",
+        },
+        ErrorCode::BadIdent => Text {
+            ru: "Имя из латинских букв, цифр и подчёркивания, не слово языка Lua.",
+            en: "A name of Latin letters, digits and underscores that is not a Lua word.",
+        },
+        ErrorCode::BadBlob => Text {
+            ru: "Блок данных записывается как имя:0x… или имя:@файл.",
+            en: "A blob is written as name:0x... or name:@file.",
+        },
+        ErrorCode::BadDomain => Text {
+            ru: "В домене допустимы латинские буквы, цифры, дефис и точки.",
+            en: "A domain may hold Latin letters, digits, hyphens and dots.",
+        },
+        ErrorCode::BadAddress => Text {
+            ru: "Нужен адрес IPv4 или IPv6, при желании с длиной префикса.",
+            en: "An IPv4 or IPv6 address is needed, optionally with a prefix length.",
+        },
+        ErrorCode::BadPath => Text {
+            ru: "Путь не должен быть пустым и содержать кавычки или вертикальную черту.",
+            en: "A path must not be empty or contain quotes or a vertical bar.",
+        },
+        ErrorCode::BadChoice => Text {
+            ru: "Выберите одно из допустимых значений.",
+            en: "Pick one of the allowed values.",
+        },
+        ErrorCode::BadTimeouts => Text {
+            ru: "Нужно три или четыре числа через двоеточие, каждое до 86400.",
+            en: "Three or four numbers separated by colons are needed, each up to 86400.",
+        },
+        ErrorCode::BadAutoTtl => Text {
+            ru: "Формат: поправка, затем наименьшее и наибольшее значение, например -1,3-20.",
+            en: "The format is a shift, then the lowest and highest value, such as -1,3-20.",
+        },
+        ErrorCode::BadName => Text {
+            ru: "Имя: до 40 латинских букв, цифр, дефисов и подчёркиваний.",
+            en: "A name has up to 40 Latin letters, digits, hyphens and underscores.",
+        },
+        ErrorCode::DuplicateName => Text {
+            ru: "Такое имя уже есть.",
+            en: "This name is already used.",
+        },
+        ErrorCode::UnknownId => Text {
+            ru: "Такой настройки нет в каталоге.",
+            en: "This setting is not in the catalog.",
+        },
+        ErrorCode::UnknownTemplate => Text {
+            ru: "Такого шаблона нет.",
+            en: "There is no such template.",
+        },
+        ErrorCode::TemplateCycle => Text {
+            ru: "Шаблоны подключают друг друга по кругу.",
+            en: "Templates import each other in a circle.",
+        },
+        ErrorCode::MissingRequired => Text {
+            ru: "Для этой настройки нужна другая настройка.",
+            en: "This setting needs another setting.",
+        },
+        ErrorCode::Conflict => Text {
+            ru: "Эта настройка исключает другую, заданную вместе с ней.",
+            en: "This setting excludes another one that is also set.",
+        },
+        ErrorCode::NotForTarget => Text {
+            ru: "Эта настройка не работает на выбранной системе.",
+            en: "This setting does not work on the chosen system.",
+        },
+        ErrorCode::ControlCharacter => Text {
+            ru: "Служебные символы в значении не допускаются.",
+            en: "Control characters are not allowed in a value.",
+        },
+        ErrorCode::ContainsSpace => Text {
+            ru: "Пробелы в значении не допускаются.",
+            en: "Spaces are not allowed in a value.",
+        },
+    }
+}
