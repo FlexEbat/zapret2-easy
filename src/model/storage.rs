@@ -276,14 +276,11 @@ pub fn save_with(
     let io = |e: std::io::Error| SaveError::Io(e.to_string());
     fs::create_dir_all(dir).map_err(io)?;
     let target = dir.join(FILE);
-    let mut stored = app.clone();
     if target.exists() {
         fs::copy(&target, dir.join(BACKUP)).map_err(io)?;
-        // The strategy fields were converted on load; they go only now that the old file
-        // has a copy.
-        stored.legacy = None;
     }
-    let json = render(&stored, cfg)?;
+    // The old strategy fields stay in the file: the pages that still run the old way read them.
+    let json = render(app, cfg)?;
     let temp = dir.join(TEMP);
     let mut file = fs::File::create(&temp).map_err(io)?;
     file.write_all(json.as_bytes()).map_err(io)?;
@@ -480,13 +477,7 @@ mod tests {
         let Loaded { app, cfg, .. } = load(&dir).unwrap();
         save(&dir, &app, &cfg).unwrap();
         let again = load(&dir).unwrap();
-        assert_eq!(
-            again.app,
-            AppSettings {
-                legacy: None,
-                ..app
-            }
-        );
+        assert_eq!(again.app, app);
         assert_eq!(again.cfg, cfg);
         assert!(dir.join(BACKUP).exists());
     }
@@ -893,7 +884,7 @@ mod tests {
     }
 
     #[test]
-    fn s7_10_legacy_stays_until_a_backup_copy_exists_and_goes_after_it() {
+    fn s7_10_old_strategy_fields_stay_in_the_file_and_a_backup_copy_is_made_first() {
         let dir = temp_dir("legacy-after-backup");
         fs::write(dir.join(FILE), V030).unwrap();
         let Loaded { app, cfg, .. } = load(&dir).unwrap();
@@ -904,10 +895,11 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join(BACKUP)).unwrap(), V030);
         let saved: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join(FILE)).unwrap()).unwrap();
-        assert!(saved["app"]["legacy"].is_null());
+        assert!(!saved["app"]["legacy"].is_null());
         assert_eq!(saved["schema"], 2);
-        assert_eq!(load(&dir).unwrap().cfg, cfg);
-        assert!(load(&dir).unwrap().app.legacy.is_none());
+        let again = load(&dir).unwrap();
+        assert_eq!(again.cfg, cfg);
+        assert_eq!(again.app.legacy, app.legacy);
     }
 
     #[test]
