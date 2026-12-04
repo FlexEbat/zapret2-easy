@@ -134,12 +134,17 @@ jobs:
           $base = "https://github.com/bol-van/zapret2/releases/download/$tag"
           Invoke-WebRequest "$base/zapret2-$tag.zip" -OutFile engine.zip
           Invoke-WebRequest "$base/sha256sum.txt" -OutFile sha256sum.txt
-          $line = Select-String -Path sha256sum.txt -Pattern "zapret2-$tag.zip" | Select-Object -First 1
-          if (-not $line) { throw 'The archive is not listed in sha256sum.txt' }
-          $want = ($line.Line -split '\s+')[0].ToLower()
-          $got = (Get-FileHash engine.zip -Algorithm SHA256).Hash.ToLower()
-          if ($want -ne $got) { throw "Hash mismatch: $want and $got" }
           Expand-Archive engine.zip -DestinationPath engine
+          # sha256sum.txt lists the files inside the release, not the archive itself.
+          $sums = Get-Content sha256sum.txt | Where-Object { $_ -match 'binaries/windows-x86_64/' }
+          if (-not $sums) { throw 'No Windows engine files are listed in sha256sum.txt' }
+          foreach ($entry in $sums) {
+            $want, $name = ($entry.Trim() -split '\s+', 2)
+            $path = Join-Path engine $name.Trim()
+            if (-not (Test-Path $path)) { throw "Missing from the archive: $name" }
+            $got = (Get-FileHash $path -Algorithm SHA256).Hash.ToLower()
+            if ($want.ToLower() -ne $got) { throw "Hash mismatch for ${name}: $want and $got" }
+          }
           $exe = Get-ChildItem engine -Recurse -Filter winws2.exe | Where-Object { $_.FullName -match 'windows-x86_64' } | Select-Object -First 1
           if (-not $exe) { throw 'winws2.exe is not in the archive' }
           # The golden files name C:\zapret2; point them at the unpacked engine, give them the
