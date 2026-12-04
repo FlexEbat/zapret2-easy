@@ -37,6 +37,7 @@ pub fn parse_criteria(tech: &str) -> Vec<(String, Vec<Criterion>)> {
     let mut in_section = false;
     let mut in_criteria = false;
     let mut current: Option<(usize, String)> = None;
+    let mut after_blank = false;
     let flush = |slices: &mut Vec<(String, Vec<Criterion>)>,
                  current: &mut Option<(usize, String)>| {
         if let (Some((n, text)), Some((label, list))) = (current.take(), slices.last_mut()) {
@@ -49,6 +50,7 @@ pub fn parse_criteria(tech: &str) -> Vec<(String, Vec<Criterion>)> {
         }
     };
     for line in tech.lines() {
+        let blank_before = std::mem::replace(&mut after_blank, line.trim().is_empty());
         if line.starts_with("## ") {
             flush(&mut slices, &mut current);
             in_section = line.starts_with("## 15.");
@@ -69,7 +71,11 @@ pub fn parse_criteria(tech: &str) -> Vec<(String, Vec<Criterion>)> {
             if let Some((n, rest)) = item_start(line) {
                 flush(&mut slices, &mut current);
                 current = Some((n, rest.trim().to_string()));
-            } else if line.starts_with("**") || line.starts_with("---") || line.starts_with("###") {
+            } else if line.starts_with("**")
+                || line.starts_with("---")
+                || line.starts_with("###")
+                || (blank_before && !line.trim().is_empty() && !line.starts_with(' '))
+            {
                 flush(&mut slices, &mut current);
                 in_criteria = false;
             } else if !line.trim().is_empty() {
@@ -418,5 +424,15 @@ mod tests {
         let (code, err) = run_in(&[], &root);
         assert_eq!(code, 1);
         assert!(err.contains("cannot read tech.md"), "{err}");
+    }
+
+    #[test]
+    fn s0b_1_a_paragraph_after_the_last_item_does_not_become_part_of_it() {
+        let spec = "## 15. Stages\n\n### Slice 8: x\n\n**Acceptance criteria:**\n\n1. First.\n2. A human check. (manual)\n\nScreens and their groups:\n\n| a |\n\n**Tests:** y\n";
+        let parsed = parse_criteria(spec);
+        let items = &parsed[0].1;
+        assert_eq!(items.len(), 2);
+        assert!(items[1].external, "{}", items[1].text);
+        assert_eq!(items[1].text, "A human check. (manual)");
     }
 }
